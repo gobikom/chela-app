@@ -592,12 +592,24 @@ it("a late restore result leaves a person who has already started typing in thei
   expect(screen.getByRole("textbox", { name: "Message to chela" })).toHaveValue("Next I want");
 });
 
+it("uses an already-listed title when a fresh task socket supplies its matching history id", async () => {
+  host([stored(1, { name: "Kept across windows" })]);
+  const { sockets } = app([initial]);
+  const task = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
+  act(() => {
+    task.onopen?.();
+    task.frame({ type: "task_info", folder: "~/shop", sandbox: "workspace-write", model: null, provider: "chatgpt", history_id: hex(1) });
+  });
+  const tab = await screen.findByRole("tab", { name: /^Task 1 · \u2068Kept across windows\u2069/ });
+  expect(tab).toHaveAttribute("title", "Kept across windows");
+});
+
 // QA minor 1: the sidebar's Recent list says "(restored)" too, so a restored "Task 1" is not mistaken for the live one.
 it("the sidebar Recent list labels a restored chat as restored, and a normal closed chat as before", async () => {
   host(restoredChats());
   app([initial]);
-  const recent = await screen.findByRole("button", { name: /Task 2 \(restored\) · Invoices/ });
+  const recent = await screen.findByRole("button", { name: /^Invoices Task 2 \(restored\).*, closed$/ });
   expect(recent).toBeVisible();
-  expect(screen.getByRole("button", { name: /Task 1 \(restored\) · Weekly report/ })).toBeVisible();
+  expect(screen.getByRole("button", { name: /^Weekly report Task 1 \(restored\).*, closed$/ })).toBeVisible();
   expect(screen.queryByRole("button", { name: /Task 3 \(restored\)/ })).toBeNull();
 });

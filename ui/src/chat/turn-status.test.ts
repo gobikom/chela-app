@@ -21,9 +21,9 @@ describe("turnStatus: first match wins", () => {
     expect(turnStatus({ ...base, phase: "plan" }, t)).toMatchObject({ kind: "planning", label: "Planning…" });
     expect(turnStatus({ ...base, phase: "plan", steps: [step("a", { status: "ok" })] }, t)).toMatchObject({ kind: "planning" });
   });
-  it("the newest running step names the work, and beats the plan phase", () => {
-    const view = turnStatus({ ...base, phase: "plan", steps: [step("a", { status: "ok" }), step("b")] }, t);
-    expect(view).toEqual({ kind: "step", label: "Running python3…", category: "step:command" });
+  it.each(["python3", undefined])("the newest running command beats the plan phase, without naming the program (%s)", (subject) => {
+    const view = turnStatus({ ...base, phase: "plan", steps: [step("a", { status: "ok" }), step("b", { detail: { kind: "command", subject } })] }, t);
+    expect(view).toEqual({ kind: "step", label: "Running a command…", category: "step:command" });
   });
   it.each([
     [{ name: "edit_file", detail: { kind: "edit" as const, subject: "report.md" } }, "Editing report.md…"],
@@ -60,12 +60,12 @@ describe("useProgressAnnouncer", () => {
     set(r, v("step", "Reading a file…", "step:read"));
     expect(r.result.current).toBe("Looking into it…");
     wait(1000);
-    set(r, v("step", "Running python3…", "step:command"));
+    set(r, v("step", "Running a command…", "step:command"));
     expect(r.result.current).toBe("Looking into it…");
     wait(ANNOUNCE_GAP_MS - 2000 - 1);
     expect(r.result.current).toBe("Looking into it…");
     wait(1);
-    expect(r.result.current).toBe("Running python3…");
+    expect(r.result.current).toBe("Running a command…");
   });
   it("after the gap a change is spoken immediately", () => {
     const r = run(v("start", "Looking into it…"));

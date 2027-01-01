@@ -24,10 +24,31 @@ beforeEach(async () => {
 afterEach(() => vi.useRealTimers());
 
 describe("TurnSteps", () => {
-  it("an unknown outcome reads \"Ran <program>\" with a dot: no check, no cross (#476)", () => {
+  it.each([
+    ["running", "Running a command"], ["ok", "Ran a command"], ["error", "Command failed"],
+    ["stopped", "Stopped a command"], ["unknown", "Ran a command"],
+  ] as const)("%s uses generic words, with an optional program exactly once in the button name", (status, label) => {
+    const command = "swift build --quiet";
+    render(running([
+      step({ id: "named", name: "bash", status, command, detail: { kind: "command", subject: "swift" } }),
+      step({ id: "unnamed", name: "bash", status, command, detail: { kind: "command" } }),
+    ], null));
+    const [named, unnamed] = screen.getAllByRole("listitem");
+    const prefix = status === "unknown" ? "chela didn't report how this ended " : "";
+    const namedButton = within(named!).getByRole("button");
+    expect(namedButton).toHaveAccessibleName(`${prefix}${label} swift`);
+    expect(namedButton.querySelector("code")).toHaveTextContent(/^swift$/);
+    const unnamedButton = within(unnamed!).getByRole("button");
+    expect(unnamedButton).toHaveAccessibleName(`${prefix}${label}`);
+    expect(unnamedButton.querySelector("code")).toBeNull();
+    expect(screen.queryByText(command)).not.toBeInTheDocument();
+  });
+
+  it("an unknown outcome keeps its uncertainty note and dot (#476)", () => {
     render(running([step({ id: "u", name: "bash", status: "unknown", detail: { kind: "command", subject: "python3" } })], null));
     const row = screen.getByRole("listitem");
-    expect(row).toHaveTextContent("Ran python3");
+    expect(row).toHaveTextContent("Ran a command");
+    expect(row.querySelector("code")).toHaveTextContent(/^python3$/);
     expect(row).toHaveTextContent("chela didn't report how this ended");
     expect(row).not.toHaveTextContent("✓");
     expect(row).not.toHaveTextContent("✗");
@@ -70,7 +91,8 @@ describe("TurnSteps", () => {
     expect(rows[2]).toHaveTextContent("Edited report.md");
     expect(rows[2]).toHaveTextContent("+12");
     expect(rows[2]).toHaveTextContent("−3");
-    expect(rows[3]).toHaveTextContent("Running python3");
+    expect(rows[3]).toHaveTextContent("Running a command");
+    expect(rows[3]!.querySelector("code")).toHaveTextContent(/^python3$/);
     expect(screen.getByRole("list", { name: "Steps" })).toBeInTheDocument();
   });
 
@@ -82,8 +104,8 @@ describe("TurnSteps", () => {
     expect(container.querySelector("[role=status]")).toBeNull();
     act(() => { vi.advanceTimersByTime(3000); });
     expect(line).toHaveTextContent("Looking into it… 15s");
-    rerender(running(STEPS.slice(0, 1), { kind: "step", label: "Running python3…", category: "step:command" }));
-    expect(container.querySelector("[data-turn-status]")).toHaveTextContent("Running python3… 15s");
+    rerender(running(STEPS.slice(0, 1), { kind: "step", label: "Running a command…", category: "step:command" }));
+    expect(container.querySelector("[data-turn-status]")).toHaveTextContent("Running a command… 15s");
     rerender(running(STEPS.slice(0, 1), null));
     expect(container.querySelector("[data-turn-status]")).toBeNull();
   });
@@ -93,7 +115,7 @@ describe("TurnSteps", () => {
     const user = userEvent.setup();
     const cmd = step({ id: "c", name: "bash", command: "npm test", detail: { kind: "command", subject: "npm" }, status: "running", output: ["first", "second", "<img src=x>"] });
     const { rerender } = render(running([cmd], null));
-    const row = screen.getByRole("button", { name: "Running npm" });
+    const row = screen.getByRole("button", { name: "Running a command npm" });
     const latest = screen.getByText("<img src=x>");
     expect(latest).toHaveAttribute("dir", "ltr");
     expect(latest.parentElement).toHaveClass("truncate");
@@ -111,7 +133,7 @@ describe("TurnSteps", () => {
     expect(box.querySelector("img")).toBeNull();
     rerender(running([{ ...cmd, status: "ok" }], null));
     expect(screen.getByRole("region", { name: "Seen while it ran (may be incomplete)" })).toBe(box);
-    await user.click(screen.getByRole("button", { name: "Ran npm" }));
+    await user.click(screen.getByRole("button", { name: "Ran a command npm" }));
     expect(screen.queryByText("<img src=x>")).toBeNull();
     expect(screen.queryByRole("region")).toBeNull();
   });
@@ -143,7 +165,7 @@ describe("TurnSteps", () => {
     expect(screen.queryByRole("button")).toBeNull();
     expect(screen.getAllByRole("listitem")).toHaveLength(5);
     const failed = screen.getAllByRole("listitem")[3]!;
-    expect(failed).toHaveTextContent("python3 failed");
+    expect(failed).toHaveTextContent("Command failed");
     expect(within(failed).getByText("✗")).toHaveAttribute("aria-hidden", "true");
   });
 
@@ -152,7 +174,7 @@ describe("TurnSteps", () => {
     const user = userEvent.setup();
     const command = "API_KEY=x git commit -m 'a b'\n  --amend";
     render(running([step({ id: "1", name: "bash", command, detail: { kind: "command", subject: "git" } })], null));
-    const row = screen.getByRole("button", { name: "Ran git" });
+    const row = screen.getByRole("button", { name: "Ran a command git" });
     expect(row).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText(/--amend/)).toBeNull();
     await user.click(row);
@@ -172,13 +194,13 @@ describe("TurnSteps", () => {
     vi.useRealTimers();
     const user = userEvent.setup();
     render(running([step({ id: "1", name: "bash", command: "echo '<img src=x onerror=1>'", detail: { kind: "command", subject: "echo" } })], null));
-    await user.click(screen.getByRole("button", { name: "Ran echo" }));
+    await user.click(screen.getByRole("button", { name: "Ran a command echo" }));
     expect(document.querySelector("img")).toBeNull();
     expect(screen.getByText("echo '<img src=x onerror=1>'")).toBeInTheDocument();
   });
 
   it("failed rows say why, from the fixed reason", () => {
-    const failed = (name: string, reason: Step["reason"], detail: Step["detail"]) => step({ id: name + String(reason?.code), name, status: "error", reason, detail });
+    const failed = (name: string, reason: Step["reason"], detail: Step["detail"]) => step({ id: `${name}:${reason?.code}:${detail?.subject ?? "unnamed"}`, name, status: "error", reason, detail });
     render(running([
       failed("bash", { code: "exit", exit: 2 }, { kind: "command", subject: "git" }),
       failed("bash", { code: "exit", exit: 2 }, { kind: "command" }),
@@ -188,14 +210,14 @@ describe("TurnSteps", () => {
       failed("bash", { code: "error" }, { kind: "command", subject: "ls" }),
     ], null));
     const rows = screen.getAllByRole("listitem");
-    ["git failed (exit 2)", "Command failed (exit 2)", "npm failed (timed out)", "npm failed (stopped)", "Couldn't read a.md · blocked by Safety", "ls failed"]
+    ["Command failed (exit 2)", "Command failed (exit 2)", "Command failed (timed out)", "Command failed (stopped)", "Couldn't read a.md · blocked by Safety", "Command failed"]
       .forEach((words, i) => expect(rows[i]).toHaveTextContent(words));
   });
 
   it("a stopped step reads Stopped: …, with ■ and no failure", () => {
     render(running([step({ id: "1", name: "bash", status: "stopped", detail: { kind: "command", subject: "x" } })], null));
     const row = screen.getByRole("listitem");
-    expect(row).toHaveTextContent("Stopped: Running x");
+    expect(row).toHaveTextContent("Stopped a command");
     expect(within(row).getByText("■")).toHaveClass("text-text2");
     expect(row.querySelector(".text-bad")).toBeNull();
   });

@@ -9,7 +9,7 @@ export type TurnStatusView = { kind: TurnStatusKind; label: string; category: st
 
 /**
  * The one line under the author's mark while chela works (#481), derived from what the store already knows. First match wins:
- * waiting for the person, the newest running step ("Running python3…"), chela's own plan phase, steps done but no reply yet,
+ * waiting for the person, the newest running step ("Running a command…"), chela's own plan phase, steps done but no reply yet,
  * nothing yet. The label is built from fixed keys and the bridge's bounded step detail, never from chela's own words.
  */
 export function turnStatus(input: { steps: Step[]; phase: "plan" | null; waiting: boolean }, t: TFunction): TurnStatusView {

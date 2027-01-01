@@ -8,6 +8,8 @@ import { Icon } from "../ui/icons";
 import { TASK_TAB_LIST, taskTabClass } from "../ui/taskTab";
 import { TipButton } from "../ui/Tooltip";
 import { usePaletteTasks } from "./Palette";
+import { AllowAllIcon } from "./AllowAll";
+import { unsafeTitle } from "./drawable";
 import { StatusIcon, useStateLabel, useTabTitle, useTaskReport } from "./TaskStatus";
 
 /** The CLI page has one task: its tab and the tabpanel (App.tsx) point at each other. */
@@ -26,19 +28,23 @@ export function TaskTabs({ client = null }: { client?: Client | null } = {}) {
   const stateLabel = useStateLabel();
   const tabTitle = useTabTitle();
   const { attention } = report;
-  const title = tabTitle(1, report.folder);
+  const title = tabTitle(1, folder);
   const words = stateLabel(report.state);
+  const chatName = report.firstTitle !== null && !unsafeTitle(report.firstTitle) ? report.firstTitle : null;
+  const label = chatName ?? title;
+  const accessible = chatName === null ? title : t("tabs.chat_name", { number: 1, title: `\u2068${chatName}\u2069` });
   usePaletteTasks([{ id: "cli", title, titleDetail: folder, state: words, select: () => { show("tasks"); setTimeout(() => document.getElementById(CLI_TAB)?.focus(), 0); } }]);
   const content = (
     <>
       <div role="tablist" aria-label={t("tabs.label")} className={`flex min-w-0 gap-1 ${TASK_TAB_LIST}`}>
         <button role="tab" type="button" id={CLI_TAB} aria-controls={CLI_PANEL}
-          aria-selected={visible} title={`${title} — ${words}`} onClick={() => show("tasks")}
+          aria-selected={visible} aria-label={[accessible, allowAll ? t("safety.short.allow-all") : null, words].filter(Boolean).join(", ")}
+          title={chatName ?? `${title} — ${words}`} onClick={() => show("tasks")}
           className={taskTabClass(visible)}>
           <StatusIcon state={report.state} />
-          <span className="page-tab-label min-w-0 truncate" data-label={title}>{title}</span>
+          <bdi dir="auto" className="page-tab-label min-w-0 truncate" data-label={label}>{label}</bdi>
+          {allowAll && <AllowAllIcon described />}
           {report.state === "starting" && <span aria-hidden="true" className="shrink-0 text-11 text-muted">{words}</span>}
-          <span className="sr-only">{`, ${words}`}</span>
         </button>
       </div>
       <TipButton data-task-action="new" label={t("tabs.new")} reason={t("tabs.reason.single")} side="below-start"

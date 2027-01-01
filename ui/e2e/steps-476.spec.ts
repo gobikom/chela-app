@@ -59,13 +59,13 @@ for (const scheme of ["dark", "light"] as const) {
     const list = page.getByRole("list", { name: "Steps" });
     await expect(list.getByText("Read 3 files")).toBeVisible();
     await expect(list.getByText("Fetched example.com")).toBeVisible();
-    await expect(list.getByText("Ran python3")).toBeVisible();
-    await expect(list.getByText("git failed (exit 2)")).toBeVisible();
-    await expect(list.getByText("npm failed (timed out)")).toBeVisible();
+    await expect(list.getByRole("button", { name: "Ran a command python3", exact: true }).locator("code")).toHaveText("python3");
+    await expect(list.getByRole("button", { name: "Command failed (timed out) npm", exact: true }).locator("code")).toHaveText("npm");
     await expect(list.getByText("Couldn't read secrets.env · blocked by Safety")).toBeVisible();
     await expect(page.getByText("Used a tool")).toHaveCount(0);
     // The command row: a button, closed by default, opened by click and by Enter, with the whole command as text.
-    const row = list.getByRole("button", { name: "git failed (exit 2)" });
+    const row = list.getByRole("button", { name: "Command failed (exit 2) git", exact: true });
+    await expect(row.locator("code")).toHaveText("git");
     await expect(row).toHaveAttribute("aria-expanded", "false");
     await expect(page.getByText("--amend")).toHaveCount(0);
     await row.click();
@@ -173,12 +173,48 @@ test("a hidden bookkeeping call does not stop the reply from streaming", async (
   await expect(page.getByText("Second part is streaming")).toBeVisible();
 });
 
+test("commands without a program still show their state, and Stop keeps any known program separate", async ({ page }) => {
+  const bridge = await startTask(page, "dark");
+  const list = page.getByRole("list", { name: "Steps" });
+  const startUnnamed = (id: string) => bridge.push({ type: "tool_started", id, name: "bash", detail: { kind: "command" }, command: "echo example" });
+  startUnnamed("ok");
+  const line = page.locator("[data-turn-status]");
+  await expect(line).toHaveText(/^Running a command… \d+s$/);
+  await expect(line.locator("code")).toHaveCount(0);
+  const running = list.getByRole("button", { name: "Running a command", exact: true });
+  await expect(running).toBeVisible();
+  await expect(running.locator("code")).toHaveCount(0);
+  bridge.push({ type: "tool_finished", id: "ok", ok: true, code: "ok" });
+  startUnnamed("failed");
+  bridge.push({ type: "tool_finished", id: "failed", ok: false, code: "exit", exit: 1 });
+  startUnnamed("unknown");
+  bridge.push({ type: "tool_finished", id: "unknown", ok: true, code: "unknown" });
+  for (const [state, label] of [["ok", "Ran a command"], ["error", "Command failed (exit 1)"], ["unknown", "chela didn't report how this ended Ran a command"]]) {
+    const row = list.locator(`[data-step="${state}"]`).getByRole("button", { name: label, exact: true });
+    await expect(row).toBeVisible();
+    await expect(row.locator("code")).toHaveCount(0);
+  }
+
+  startUnnamed("unnamed-stop");
+  bridge.push({ type: "tool_started", id: "named-stop", name: "bash", detail: { kind: "command", subject: "swift" }, command: "swift build" });
+  await expect(list.locator('[data-step="running"]')).toHaveCount(2);
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect.poll(() => bridge.sent.some((c) => c.type === "interrupt")).toBe(true);
+  for (const id of ["unnamed-stop", "named-stop"]) bridge.push({ type: "tool_finished", id, ok: false, code: "interrupted" });
+  const stopped = list.locator('[data-step="stopped"]');
+  const unnamed = stopped.getByRole("button", { name: "Stopped a command", exact: true });
+  await expect(unnamed).toBeVisible();
+  await expect(unnamed.locator("code")).toHaveCount(0);
+  await expect(stopped.getByRole("button", { name: "Stopped a command swift", exact: true }).locator("code")).toHaveText("swift");
+});
+
 test("a step chela did not report on is a quiet dot and is not counted as failed", async ({ page }) => {
   const bridge = await startTask(page, "dark");
   bridge.push({ type: "tool_started", id: "u", name: "bash", detail: { kind: "command", subject: "python3" } });
   bridge.push({ type: "tool_finished", id: "u", ok: true, code: "unknown" });
   const list = page.getByRole("list", { name: "Steps" });
-  await expect(list.getByText("Ran python3")).toBeVisible();
+  await expect(list.getByText("Ran a command", { exact: true })).toBeVisible();
+  await expect(list.locator('[data-step="unknown"] code')).toHaveText("python3");
   await expect(list.locator('[data-step="unknown"]')).toHaveCount(1);
   await expect(list.getByText("✗")).toHaveCount(0);
 });

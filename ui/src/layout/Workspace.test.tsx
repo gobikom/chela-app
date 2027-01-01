@@ -13,10 +13,10 @@ const wrapper = ({ children }: { children: ReactNode }) => <TaskOwner store={use
 beforeEach(() => useStore.setState(useStore.getInitialState(), true));
 afterEach(async () => { await i18n.changeLanguage("en"); });
 
-it("shows only localized, noninteractive activity labels and restores the empty state on reset", async () => {
+it("shows only localized, noninteractive warnings and hides their card again on reset", async () => {
   render(<Workspace />, { wrapper });
   const pane = within(screen.getByRole("complementary", { name: "Task details" }));
-  expect(pane.getByText("What chela does will show up here.")).toBeInTheDocument();
+  expect(pane.queryByRole("region", { name: "Warnings" })).not.toBeInTheDocument();
   expect(pane.queryAllByRole("listitem")).toHaveLength(0);
 
   const marker = "SYNTHETIC_TOKEN && echo SYNTHETIC_COMMAND";
@@ -28,7 +28,7 @@ it("shows only localized, noninteractive activity labels and restores the empty 
   });
   const labels = () => pane.getAllByRole("listitem").map((row) => row.textContent);
   expect(labels()).toEqual(["Input was not accepted", "chela reported a nonfatal error"]);
-  expect(pane.queryByText("What chela does will show up here.")).not.toBeInTheDocument();
+  expect(pane.getByRole("region", { name: "Warnings" })).toBeInTheDocument();
   expect(pane.queryByText(marker, { exact: false })).not.toBeInTheDocument();
   expect(pane.queryByRole("button")).not.toBeInTheDocument();
   expect(pane.queryByRole("link")).not.toBeInTheDocument();
@@ -38,8 +38,9 @@ it("shows only localized, noninteractive activity labels and restores the empty 
   expect(labels()).toEqual(["ไม่ได้รับข้อมูลที่ส่งเข้าไป", "chela รายงานข้อผิดพลาดที่ไม่ทำให้หยุดทำงาน"]);
   expect(pane.queryByText(marker, { exact: false })).not.toBeInTheDocument();
 
+  expect(pane.getByRole("region", { name: "คำเตือน" })).toBeInTheDocument();
   act(() => useStore.getState().setConnection("closed"));
-  expect(pane.getByText("สิ่งที่ chela ทำจะแสดงที่นี่")).toBeInTheDocument();
+  expect(pane.queryByRole("region", { name: "คำเตือน" })).not.toBeInTheDocument();
   expect(pane.queryAllByRole("listitem")).toHaveLength(0);
 });
 
@@ -57,7 +58,15 @@ it("keeps a focusable additions-only feed and preserves duplicate item nodes thr
   const add = () => useStore.getState().apply({ type: "activity", category: "upstream_warning" });
   const rows = () => pane.queryAllByRole("listitem");
 
-  act(() => { for (let i = 0; i < ACTIVITY_LIMIT; i++) add(); });
+  expect(list).toBeEmptyDOMElement();
+  expect(list.parentElement).toHaveClass("sr-only");
+  expect(pane.queryByRole("region", { name: "Warnings" })).not.toBeInTheDocument();
+  act(add);
+  expect(within(pane.getByRole("region", { name: "Warnings" })).getByRole("list")).toBe(list);
+  expect(list.parentElement).not.toHaveClass("sr-only");
+  expect(within(list).getByRole("listitem")).toHaveTextContent("chela reported a nonfatal error");
+
+  act(() => { for (let i = 1; i < ACTIVITY_LIMIT; i++) add(); });
   const initial = rows();
   expect(initial).toHaveLength(ACTIVITY_LIMIT);
   act(add);
@@ -134,9 +143,11 @@ it("shows the empty line before any frame and with an empty snapshot, with no se
   expect(changes().queryByRole("link")).not.toBeInTheDocument();
 });
 
-it("sits above Activity inside the Task details pane", () => {
+it("keeps Changed files when it is the only card and puts warnings below it", () => {
   render(<Workspace />, { wrapper });
-  expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(["Changed files", "Activity"]);
+  expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(["Changed files"]);
+  act(() => useStore.getState().apply({ type: "activity", category: "upstream_warning" }));
+  expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(["Changed files", "Warnings"]);
 });
 
 it("lists paths by default now that SHOW_PATHS is on (v6 plan Q2 = A)", () => {
@@ -251,5 +262,5 @@ it.each([
   act(() => useStore.getState().apply({ type: "activity", category: "approval_channel_unavailable" }));
   const pane = within(screen.getByRole("complementary", { name: "Task details" }));
   expect(pane.queryAllByRole("listitem")).toHaveLength(rows);
-  expect(pane.queryByText("What chela does will show up here.") !== null).toBe(rows === 0);
+  expect(pane.queryByRole("region", { name: "Warnings" }) !== null).toBe(rows > 0);
 });

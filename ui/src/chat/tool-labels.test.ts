@@ -27,16 +27,14 @@ describe("tool labels (#467)", () => {
     expect(read("ok")).toBe("Read sales.xlsx");
     expect(read("error")).toBe("Couldn't read sales.xlsx");
     expect(read("stopped")).toBe("Stopped: Reading sales.xlsx");
-    // The bridge sends a program name for a command and a connector's name: the label carries it; a search never has a subject.
-    expect(stepText({ name: "bash", status: "ok", detail: { kind: "command", subject: "git" } }, t).label).toBe("Ran git");
-    expect(stepText({ name: "bash", status: "ok", detail: { kind: "command" } }, t).label).toBe("Ran a command");
+    // A connector's name stays in the label; a search never has a subject.
     expect(stepText({ name: "mcp__a__b", status: "running", detail: { kind: "connector", subject: "crm" } }, t).label).toBe("Using crm");
     expect(stepText({ name: "grep_search", status: "ok", detail: { kind: "search", subject: "x" } }, t).label).toBe("Searched files");
     expect(stepText({ name: "read_file", status: "ok" }, t).label).toBe("Read a file");
     expect(stepText({ name: "bash", status: "error" }, t).label).toBe("Command failed");
     // Shell keywords and groups never read as a program name ("Running for").
-    for (const subject of ["for", "while", "until", "if", "case", "[", "[[", "{", "("]) {
-      expect(stepText({ name: "bash", status: "running", detail: { kind: "command", subject } }, t).label, subject).toBe("Running a command");
+    for (const subject of ["for", "while", "until", "if", "case", "[", "[[", "{", "(", "git status", "/bin/cat", "-flag"]) {
+      expect(stepText({ name: "bash", status: "running", detail: { kind: "command", subject } }, t), subject).toEqual({ kind: "command", label: "Running a command" });
     }
   });
 
@@ -53,8 +51,7 @@ describe("tool labels (#467)", () => {
     expect(text("x_search", { kind: "web_search", subject: "X" })).toBe("Searched X");
     expect(text("skill", { kind: "skill", subject: "deploy" })).toBe("Used the deploy skill");
     expect(text("agent", { kind: "agent" })).toBe("Asked a helper");
-    expect(text("bash", { kind: "command", subject: "python3" })).toBe("Ran python3");
-    expect(text("bash", { kind: "command", subject: "git" }, "error", { code: "exit", exit: 2 })).toBe("git failed (exit 2)");
+    expect(text("bash", { kind: "command", subject: "git" }, "error", { code: "exit", exit: 2 })).toBe("Command failed (exit 2)");
     expect(text("bash", { kind: "command" }, "error", { code: "exit", exit: 2 })).toBe("Command failed (exit 2)");
     expect(text("bash", { kind: "command" }, "error", { code: "timeout" })).toBe("Command failed (timed out)");
     expect(text("bash", { kind: "command" }, "error", { code: "blocked" })).toBe("Command failed · blocked by Safety");
@@ -73,6 +70,18 @@ describe("tool labels (#467)", () => {
     expect(stepText({ name: "skill", status: "ok", detail: { kind: "skill", subject: "deploy" } }, t).label).toBe("Used the deploy skill");
   });
 
+  it.each([
+    ["th", "กำลังรันคำสั่ง", "รันคำสั่งแล้ว", "หยุดคำสั่งแล้ว"],
+    ["ja", "コマンドを実行中", "コマンドを実行しました", "コマンドを停止しました"],
+    ["zh-Hans", "正在运行命令", "已运行命令", "已停止命令"],
+  ])("uses localized generic command labels in %s", (lang, running, done, stopped) => {
+    const translate = i18n.getFixedT(lang);
+    const command = { name: "bash", detail: { kind: "command", subject: "cat" } } as const;
+    expect(stepText({ ...command, status: "running" }, translate)).toMatchObject({ label: running, program: "cat" });
+    expect(stepText({ ...command, status: "ok" }, translate)).toMatchObject({ label: done, program: "cat" });
+    expect(stepText({ ...command, status: "stopped" }, translate)).toMatchObject({ label: stopped, program: "cat" });
+  });
+
   it("puts a subject in as text, whatever it holds", async () => {
     await i18n.changeLanguage("en");
     const subject = "<img src=x onerror=1> {{subject}} $&";
@@ -82,7 +91,7 @@ describe("tool labels (#467)", () => {
   it.each(OFFERED)("has every step key in %s, with the subject slot where English has it", (lang) => {
     const strings = resources[lang].translation as Record<string, string>;
     const english = resources.en.translation as Record<string, string>;
-    expect(STEP_KEYS.length).toBe(1 + 1 + 1 + 7 * 3 * 2 + 3 * 3 + 6 + 2 + 5);
+    expect(STEP_KEYS.length).toBe(1 + 1 + 1 + 6 * 3 * 2 + 4 * 3 + 6 + 2 + 5);
     for (const key of STEP_KEYS) {
       expect(strings[key], key).toBeTruthy();
       expect(strings[key]!.includes("{{subject}}"), key).toBe(english[key]!.includes("{{subject}}"));

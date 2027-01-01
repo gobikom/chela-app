@@ -6,14 +6,14 @@ import type { Bot, TaskId } from "../bridge/management";
 import { Icon, type IconName } from "../ui/icons";
 import { CopyCommand } from "../ui/CopyCommand";
 import { ChatHistoryNotices, type HistoryNotices } from "./chat-history";
-import { AllowAllChip } from "./AllowAll";
+import { AllowAllIcon } from "./AllowAll";
 import { HomeComposer, type Confirmed } from "./Composer";
 import type { AttachedFile } from "../bridge/attach";
 import { DropOverlay, NO_ATTACHMENTS, useAttachments, type Attachments } from "./AttachFiles";
 import { botName } from "./BotMenu";
 import { TaskMenu } from "./TaskMenu";
 import { matches } from "./match";
-import { importedParts, unsafeName } from "./drawable";
+import { importedParts, unsafeName, unsafeTitle } from "./drawable";
 import { useModelChoice } from "./model-choice";
 import { NotSentCard } from "./NotSent";
 import { StatusIcon, useStateLabel, useTabTitle, type TabState } from "./TaskStatus";
@@ -234,7 +234,7 @@ function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; 
                     : row.folder !== null ? <bdi dir="ltr" className="block min-w-0 overflow-hidden text-ellipsis" data-folder>{row.folder}</bdi> : null}
                 </span>
                 {row.hidden && <Badge className="shrink-0">{t("tasks.hidden_badge")}</Badge>}
-                {row.allowAll && <AllowAllChip className="shrink-0" />}
+                {row.allowAll && <AllowAllIcon />}
                 <span className="shrink-0 whitespace-nowrap text-13 text-muted">{row.words}</span>
                 <Badge tone="accent" className="shrink-0">{t("home.tasks.open")}</Badge>
               </button>
@@ -268,7 +268,7 @@ function ImportedLabel({ task }: { task: ClosedTask }) {
  * When a chat was last active: the time alone when that was today, otherwise the date and the time (#547, #549), both in the
  * person's language. A value a `Date` cannot hold shows as nothing.
  */
-function useLastActive(): (ms: number) => string {
+export function useLastActive(): (ms: number) => string {
   const { i18n } = useTranslation();
   const formats = useMemo(() => ({
     today: new Intl.DateTimeFormat(i18n.language, { timeStyle: "short" }),
@@ -287,7 +287,7 @@ function useLastActive(): (ms: number) => string {
 function ClosedWords({ task }: { task: ClosedTask }) {
   const { t } = useTranslation();
   const folder = task.folder !== null && !unsafeName(task.folder) ? task.folder : null;
-  const name = task.name && !unsafeName(task.name) ? task.name : null;
+  const name = task.name && !unsafeTitle(task.name) ? task.name : null;
   const numbered = task.number > 0;
   // A restored chat's number belongs to the run that ended, not to the live "Task N" of this one (#547): it says so in its label.
   const numberWords = task.recovered === true ? t("recover.task_label", { number: task.number }) : t("tabs.named", { number: task.number });

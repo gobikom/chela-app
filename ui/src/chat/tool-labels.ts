@@ -2,8 +2,8 @@ import type { TFunction } from "i18next";
 import type { Step } from "../bridge/store";
 import { TOOL_KINDS, skillNameOk, type FailureCode, type ToolKind } from "../protocol";
 
-/** The tool kinds whose label can name what they act on: a file name, a host, a connector or skill name, a program. Free text (a pattern, a command line) is never a subject. The bridge sends no subject for the others. */
-const SUBJECT_KINDS = new Set<ToolKind>(["read", "edit", "web", "web_search", "connector", "skill", "command"]);
+// Command subjects are program metadata, never interpolated into the sentence.
+const SUBJECT_KINDS = new Set<ToolKind>(["read", "edit", "web", "web_search", "connector", "skill"]);
 
 /** Shell keywords and groups that never name the program a command runs (bridge/src/tool_detail.rs `program`). */
 const SHELL_KEYWORDS = new Set(["for", "while", "until", "if", "case", "select", "function", "time", "[", "[[", "{", "("]);
@@ -41,7 +41,7 @@ export const KIND_GLYPH: Record<ToolKind, string> = {
   search: "⌕", read: "📄", edit: "✎", command: "⌘", web: "⌕", web_search: "⌕", connector: "⧉", skill: "✦", agent: "☺", other: "⚙",
 };
 
-export type StepText = { kind: ToolKind; label: string; subject?: string };
+export type StepText = { kind: ToolKind; label: string; subject?: string; program?: string };
 
 const STATES = ["running", "done", "failed"] as const;
 /** The failure reasons that wrap the kind's own "failed" words: `chat.step.failed_<code>`. */
@@ -60,19 +60,22 @@ export function stepText(step: Pick<Step, "name" | "detail" | "status"> & Partia
     const words = t("chat.step.skill_loaded", { subject: loaded });
     return { kind, label: step.status === "stopped" ? t("chat.step.stopped", { step: words }) : words, subject: loaded };
   }
-  // A stopped step never finished: it keeps its running words, prefixed "Stopped:" (the row also carries a ■).
+  // An unknown outcome keeps the neutral done label and gets a separate uncertainty note in the row.
   const state = step.status === "ok" || step.status === "unknown" ? "done" : step.status === "error" ? "failed" : "running";
-  const rawSubject = SUBJECT_KINDS.has(kind) ? step.detail?.subject : undefined;
-  const subject = kind === "command" && rawSubject !== undefined && SHELL_KEYWORDS.has(rawSubject) ? undefined : rawSubject;
+  const subject = SUBJECT_KINDS.has(kind) ? step.detail?.subject : undefined;
+  // Use only the bridge's program metadata, never the full command. Older bridges can send shell keywords.
+  const candidate = kind === "command" ? step.detail?.subject : undefined;
+  const program = candidate && /^[A-Za-z0-9._+][A-Za-z0-9._+-]{0,39}$/.test(candidate) && !SHELL_KEYWORDS.has(candidate) ? candidate : undefined;
   const count = kind === "read" ? step.detail?.count : undefined;
   const reason = state === "failed" ? step.reason : undefined;
   let words: string;
   if (count !== undefined && subject === undefined) words = t(`chat.step.read.${state}_count`, { count });
   else if (kind === "command" && reason?.code === "exit" && reason.exit !== undefined) {
-    words = subject !== undefined ? t("chat.step.command.failed_exit_with", { subject, exit: reason.exit }) : t("chat.step.command.failed_exit", { exit: reason.exit });
+    words = t("chat.step.command.failed_exit", { exit: reason.exit });
   } else words = subject !== undefined ? t(`chat.step.${kind}.${state}_with`, { subject }) : t(`chat.step.${kind}.${state}`);
   if (reason && WRAPPED.includes(reason.code)) words = t(`chat.step.failed_${reason.code}`, { step: words });
-  return { kind, label: step.status === "stopped" ? t("chat.step.stopped", { step: words }) : words, ...(subject !== undefined && { subject }) };
+  const label = step.status !== "stopped" ? words : kind === "command" ? t("chat.step.command.stopped") : t("chat.step.stopped", { step: words });
+  return { kind, label, ...(subject !== undefined && { subject }), ...(program !== undefined && { program }) };
 }
 
 /** Every key `stepText` can ask for, for the i18n tests (plural keys by their `_one` / `_other` forms). */
@@ -81,6 +84,6 @@ export const STEP_KEYS: string[] = [
   ...TOOL_KINDS.flatMap((kind) =>
     STATES.flatMap((state) => (SUBJECT_KINDS.has(kind) ? [`chat.step.${kind}.${state}`, `chat.step.${kind}.${state}_with`] : [`chat.step.${kind}.${state}`]))),
   ...STATES.flatMap((state) => [`chat.step.read.${state}_count_one`, `chat.step.read.${state}_count_other`]),
-  "chat.step.command.failed_exit", "chat.step.command.failed_exit_with",
+  "chat.step.command.stopped", "chat.step.command.failed_exit",
   ...WRAPPED.map((code) => `chat.step.failed_${code}`),
 ];

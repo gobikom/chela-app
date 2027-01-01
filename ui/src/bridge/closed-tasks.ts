@@ -35,6 +35,8 @@ export type ClosedTask = {
   number: number;
   name: string | null;
   folder: string | null;
+  /** Bot label available while this page remembers the closed task; not part of the stored entry. */
+  bot?: string | null;
   closedAt: number;
   /** null: the chat was over the byte cap, so only the row is kept. */
   messages: ClosedMessage[] | null;

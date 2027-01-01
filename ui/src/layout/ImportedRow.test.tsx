@@ -79,8 +79,10 @@ it("an imported file's row shows its title and folder like a closed task, with i
   expect(row).not.toHaveTextContent(en["closed.imported_claude_code"]);
   // The whole path is never drawn, only the folder's name.
   expect(document.body).not.toHaveTextContent("/Users/a");
-  // Recent (the sidebar): the title and folder, then the source.
-  expect(document.body).toHaveTextContent("Fix the login page · Downloads · Claude Code");
+  // Recent keeps the title separate and shows the source and folder beneath it.
+  const recent = document.querySelector<HTMLElement>(`[data-recent-item="${row!.dataset.closedTask}"]`)!;
+  expect(recent).toHaveAttribute("title", "Fix the login page");
+  expect(recent).toHaveAccessibleName(/^Fix the login page Claude Code · \u2068Downloads\u2069 · .+, closed$/);
 });
 
 it("a chat with no title and no folder keeps the fixed label and no chip (an older row looks as it did)", async () => {

@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import { useOwner } from "../bridge/owner";
 import { Helpers } from "./Helpers";
@@ -15,6 +16,7 @@ export const SHOW_PATHS = true;
 /** The task's Changed files: what chela's own file tools changed, plus fixed lines for what the list cannot show. Not interactive. */
 function ChangedFiles({ showPaths }: { showPaths: boolean }) {
   const { t } = useTranslation();
+  const changesTitle = useId();
   const changes = useOwner((s) => s.changes);
   // Read only for all of its life: a task that could write before may have changed files then.
   const readOnly = useOwner((s) => s.taskInfo?.sandbox === "read-only" && !s.taskInfo.wasWritable);
@@ -24,8 +26,8 @@ function ChangedFiles({ showPaths }: { showPaths: boolean }) {
   // "Hasn't changed any files" is said only when nothing at all is known to have changed or may have.
   const nothing = total === 0 && !changes?.outside && !changes?.unshown && !changes?.unlisted;
   return (
-    <Card as="section" aria-labelledby="changes-title">
-      <h2 id="changes-title" className="text-sm font-semibold">{t("workspace.changes.title")}</h2>
+    <Card as="section" aria-labelledby={changesTitle}>
+      <h2 id={changesTitle} className="text-sm font-semibold">{t("workspace.changes.title")}</h2>
       {readOnly ? (
         <p className="mt-2 text-sm text-muted">{t("workspace.changes.read_only")}</p>
       ) : (
@@ -56,9 +58,10 @@ function ChangedFiles({ showPaths }: { showPaths: boolean }) {
   );
 }
 
-/** Right pane for the selected task: Changed files, Helpers (when there are any), Background, then Activity. */
+/** Right pane for the selected task: Changed files, Helpers, Background, then Warnings (when there are any). */
 export function Workspace({ showPaths = SHOW_PATHS, client }: { showPaths?: boolean; client?: Pick<Client, "send"> | null } = {}) {
   const { t } = useTranslation();
+  const warningsTitle = useId();
   // chela has no approval channel whenever a Mac task does not ask, which is the normal state and no news there. It is news
   // only for a task that was to ask and cannot (`askUnmet`); with no `task_info` to tell, the line stays.
   const quiet = useOwner((s) => s.taskInfo !== null && !s.taskInfo.askUnmet);
@@ -73,10 +76,9 @@ export function Workspace({ showPaths = SHOW_PATHS, client }: { showPaths?: bool
       <ChangedFiles showPaths={showPaths} />
       <Helpers />
       <Background client={client} />
-      <Card as="section" aria-labelledby="activity-title">
-        <h2 id="activity-title" className="text-sm font-semibold">{t("workspace.activity")}</h2>
-        {activity.length === 0 && <p className="mt-2 text-sm text-muted">{t("workspace.empty")}</p>}
-        {/* Keep the live region mounted across empty states and retain each occurrence on eviction and translation. */}
+      <Card as="section" aria-labelledby={activity.length ? warningsTitle : undefined} className={activity.length ? undefined : "sr-only"}>
+        {activity.length > 0 && <h2 id={warningsTitle} className="text-sm font-semibold">{t("workspace.warnings")}</h2>}
+        {/* No visible card while empty; keep the same live region for the first addition and through resets. */}
         <ul role="list" aria-live="polite" aria-relevant="additions" aria-atomic="false" className="mt-2 space-y-2 text-sm text-muted">
           {activity.map(({ id, category }) => (
             <li key={id}>{t(`workspace.activity.${category}`)}</li>

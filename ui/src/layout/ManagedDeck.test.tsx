@@ -1023,9 +1023,9 @@ it("renames across Home, tabs, palette and Changes, and drops the name on Close"
   const title = `Task 1 · \u2068${name}\u2069`;
   fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: name } });
   await u.click(screen.getByRole("button", { name: "Save" }));
-  const tab = screen.getByRole("tab", { name: /^Task 1 ·/ });
-  expect(tab).toHaveTextContent(title);
-  expect(tab).toHaveAttribute("title", `${title} — Ready`);
+  const tab = screen.getByRole("tab", { name: `${title}, Ready` });
+  expect(tab.querySelector(".page-tab-label")).toHaveTextContent(/^חשבוניות!$/);
+  expect(tab).toHaveAttribute("title", name);
   await u.keyboard("{Control>}k{/Control}");
   const palette = screen.getByRole("dialog", { name: "Command palette" });
   fireEvent.change(within(palette).getByRole("combobox"), { target: { value: `· ${name}` } });

@@ -27,10 +27,13 @@ function State({ status }: { status: Step["status"] }) {
   if (status === "unknown") {
     // No ✓ and no ✗: chela did not say how it ended. A quiet dot; the sentence is for hover and for screen readers.
     return (
-      <span className="w-3.5 shrink-0 text-center text-muted" title={t("chat.step.unknown")}>
-        <span aria-hidden="true">•</span>
-        <span className="sr-only">{t("chat.step.unknown")}</span>
-      </span>
+      <>
+        <span className="w-3.5 shrink-0 text-center text-muted" title={t("chat.step.unknown")}>
+          <span aria-hidden="true">•</span>
+          <span className="sr-only">{t("chat.step.unknown")}</span>
+        </span>
+        {" "}
+      </>
     );
   }
   if (status === "running") {
@@ -134,14 +137,15 @@ function PlainStepRow({ step }: { step: Step }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const kind = kindOfStep(step);
-  const { label } = stepText(step, t);
+  const { label, program } = stepText(step, t);
   const diff = step.detail?.added !== undefined || step.detail?.removed !== undefined;
   const content = (
     <>
       <State status={step.status} />
       <Kind kind={kind} />
-      {/* A file name or program is the person's own text, in any script: `bdi` keeps its direction from bleeding into the label. */}
+      {/* A subject can contain any script: `bdi` isolates the label's direction. */}
       <bdi dir="auto" className={`min-w-0 truncate ${step.status === "running" ? "chela-shimmer" : ""}`}>{label}</bdi>
+      {program !== undefined && <>{" "}<Badge className="min-w-0"><code className="truncate">{program}</code></Badge></>}
       {diff && (
         <Badge className="font-mono">
           {step.detail?.added !== undefined && <span className="text-ok">{`+${step.detail.added}`}</span>}
@@ -181,7 +185,7 @@ function StepList({ steps, label, now }: { steps: Step[]; label: string; now: nu
 }
 
 /**
- * What chela is doing in the running turn and what it did in the last one (#467): a text-only status line ("Running python3…", "Waiting for your OK") while no reply text is there,
+ * What chela is doing in the running turn and what it did in the last one (#467): a text-only status line ("Running a command…", "Waiting for your OK") while no reply text is there,
  * one row per tool call (a command row opens to its command text), and at the end a single "Worked for Ns · N steps" row that opens the same rows again. A step that
  * failed stays in the list and is counted. Shown for the task chat only; the text comes from the bridge's bounded detail.
  */

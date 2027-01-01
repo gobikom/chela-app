@@ -138,9 +138,10 @@ describe("LanguageSwitch", () => {
     expect(composer).toHaveValue("half-written draft");
     act(() => useStore.getState().addUser("kept message"));
     expect(sockets).toHaveLength(1);
+    const conversation = screen.getByRole("log", { name: "Conversation" });
     await user.click(screen.getByRole("button", { name: "Settings" }));
     expect(screen.getByRole("tab", { name: /^Task 1/ })).toBeVisible();
-    expect(screen.getByText("kept message")).not.toBeVisible();
+    expect(within(conversation).getByText("kept message")).not.toBeVisible();
     await user.click(screen.getByRole("tab", { name: "Language & display" }));
     await user.click(screen.getByRole("radio", { name: "ภาษาไทย" }));
     await user.click(screen.getByRole("radio", { name: "English" }));
@@ -148,7 +149,7 @@ describe("LanguageSwitch", () => {
     expect(sockets).toHaveLength(1);
     expect(sockets[0]!.close).not.toHaveBeenCalled();
     expect(useStore.getState().messages.map((m) => m.text)).toEqual(["kept message"]);
-    expect(screen.getByText("kept message")).toBeVisible();
+    expect(within(screen.getByRole("log", { name: "Conversation" })).getByText("kept message")).toBeVisible();
     expect(screen.getByRole("textbox", { name: "Message to chela" })).toBe(composer);
     expect(composer).toHaveValue("half-written draft");
   });

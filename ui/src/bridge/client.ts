@@ -328,7 +328,7 @@ export function connect({
       return false;
     }
     const timeout = setTimeout(() => settlePrompt("unknown"), PROMPT_RECEIPT_MS);
-    pending = { id, message: store().addUser(display === undefined ? text : wellFormed(display.text), "pending", display?.note, display?.earlier, display?.files, promptId), timeout };
+    pending = { id, message: store().addUser(display === undefined ? text : wellFormed(display.text), "pending", display?.note, display?.earlier, display?.files, promptId, display?.titleSource), timeout };
     // What the bridge later says of a prompt names its number, on this socket only.
     sentPrompts.set(id, pending.message);
     if (sentPrompts.size > SENT_PROMPTS) sentPrompts.delete(sentPrompts.keys().next().value!);

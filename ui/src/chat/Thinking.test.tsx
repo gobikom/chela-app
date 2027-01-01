@@ -11,16 +11,16 @@ beforeEach(async () => {
 });
 afterEach(() => vi.useRealTimers());
 
-const working: TurnStatusView = { kind: "step", label: "Running python3…", category: "step:command" };
+const working: TurnStatusView = { kind: "step", label: "Running a command…", category: "step:command" };
 const waiting: TurnStatusView = { kind: "waiting", label: "Waiting for your OK", category: "waiting" };
 
 describe("TurnStatus (#481)", () => {
   it("shows the label and ticking seconds; the seconds are hidden from screen readers", () => {
     const { container } = render(<TurnStatus since={Date.now()} status={working} />);
     const line = container.querySelector("[data-turn-status]")!;
-    expect(line).toHaveTextContent("Running python3… 0s");
+    expect(line).toHaveTextContent("Running a command… 0s");
     act(() => { vi.advanceTimersByTime(3000); });
-    expect(line).toHaveTextContent("Running python3… 3s");
+    expect(line).toHaveTextContent("Running a command… 3s");
     expect(line.querySelector("[aria-hidden=true]")).toHaveTextContent("3s");
   });
   it("is text only: no mark inside, and no live region of its own", () => {
@@ -31,7 +31,7 @@ describe("TurnStatus (#481)", () => {
   });
   it("shimmers while working", () => {
     const { container } = render(<TurnStatus since={Date.now()} status={working} />);
-    expect(container.querySelector(".chela-shimmer")).toHaveTextContent("Running python3…");
+    expect(container.querySelector(".chela-shimmer")).toHaveTextContent("Running a command…");
   });
   it("waiting: accent text, no shimmer and no seconds", () => {
     const { container } = render(<TurnStatus since={Date.now()} status={waiting} />);

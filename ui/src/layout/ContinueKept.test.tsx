@@ -229,12 +229,17 @@ describe("a chat chela can carry on", () => {
     checkNotes(panel);
   });
 
-  it("keeps the name and number the chat had in Recent", async () => {
+  it("keeps the name and number the chat had in Recent, even after a new prompt and close", async () => {
     host([chat({ number: 7, name: "Weekly report" })]);
     const it_ = app();
     await openChat();
-    await carryOn(it_);
-    await waitFor(() => expect(screen.getByRole("tab", { name: /^Task 7 · \u2068Weekly report\u2069/ })).toHaveAttribute("aria-selected", "true"));
+    const socket = await carryOn(it_);
+    const tab = () => screen.getByRole("tab", { name: /^Task 7 · \u2068Weekly report\u2069/ });
+    await waitFor(() => expect(tab()).toHaveAttribute("aria-selected", "true"));
+    await say(socket, "Next week", "Noted again.");
+    expect(tab()).toHaveAttribute("title", "Weekly report");
+    await close(it_);
+    await waitFor(() => expect(puts().at(-1)).toMatchObject({ name: "Weekly report" }));
   });
 
   it("tells the safety copy of an untitled chat the number it kept", async () => {
@@ -267,8 +272,9 @@ describe("a chat chela can carry on", () => {
     await home();
     expect(rows()).toHaveLength(1);
     await userEvent.click(rows()[0]!);
-    expect(await screen.findByText("the code word is teal")).toBeVisible();
-    expect(screen.getByText("more")).toBeVisible();
+    const transcript = within(q("[data-closed-scroll]"));
+    expect(await transcript.findByText("the code word is teal")).toBeVisible();
+    expect(transcript.getByText("more")).toBeVisible();
   });
 
   it("a new part over the size cap: its oldest messages go and the newest stay", async () => {
@@ -345,7 +351,7 @@ describe("a chat chela can carry on", () => {
     await home();
     expect(rows()).toHaveLength(1);
     await userEvent.click(rows()[0]!);
-    expect(await screen.findByText("the code word is teal")).toBeVisible();
+    expect(await within(q("[data-closed-scroll]")).findByText("the code word is teal")).toBeVisible();
     expect(getHistory).toHaveBeenCalledWith(H);
   });
 
@@ -1033,7 +1039,8 @@ describe("what the page hands the host at close", () => {
     await waitFor(() => expect(puts()).toHaveLength(1));
     expect(texts()).toEqual([]);
     expect(parts()[0]).toEqual({ whole: false, promptIds: [] });
-    expect(await screen.findByText("journal chat", { exact: true })).toBeVisible();
+    const recent = within(screen.getByRole("navigation"));
+    expect(await recent.findByText("journal chat", { exact: true })).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Settings" }));
     await userEvent.click(screen.getByRole("tab", { name: "Chat history" }));
     await userEvent.click(screen.getByRole("button", { name: en["settings.history_clear"] }));
@@ -1167,8 +1174,9 @@ describe("what the page hands the host at close", () => {
     expect(screen.queryByText(en["closed.unsaved"])).toBeNull();
     // The row is not read back from the kept chat, which does not have these words.
     await userEvent.click(rows()[0]!);
-    expect(await screen.findByText("more")).toBeVisible();
-    expect(screen.getByText("the code word is teal")).toBeVisible();
+    const transcript = within(q("[data-closed-scroll]"));
+    expect(await transcript.findByText("more")).toBeVisible();
+    expect(transcript.getByText("the code word is teal")).toBeVisible();
   });
 
   it("a chat that is missing its newest part says so, in its own words", async () => {

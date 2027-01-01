@@ -1,4 +1,5 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
+import { FixtureSocket } from "./test/fixture-socket";
 import userEvent from "@testing-library/user-event";
 import en from "./i18n/en.json";
 import { StrictMode } from "react";
@@ -37,6 +38,18 @@ describe("App", () => {
     render(<App token={null} open={open} />);
     expect(screen.getByText(/Open chela from the link/)).toBeInTheDocument();
     expect(sockets).toHaveLength(0);
+  });
+
+  it("uses the first message as the standalone tab title and keeps its task number accessible", async () => {
+    const socket = new FixtureSocket();
+    const user = userEvent.setup();
+    render(<App token="tok" open={() => socket as unknown as WebSocket} />);
+    act(() => socket.onopen?.());
+    expect(screen.getByRole("tab", { name: /^Task 1/ })).toHaveAttribute("title", expect.stringMatching(/^Task 1/));
+    await user.type(screen.getByRole("textbox", { name: "Message to chela" }), "Tidy this folder{Enter}");
+    const tab = screen.getByRole("tab", { name: /^Task 1.*Tidy this folder/ });
+    expect(tab).toHaveAttribute("title", "Tidy this folder");
+    expect(tab.querySelector('bdi[dir="auto"].truncate')).toHaveTextContent("Tidy this folder");
   });
 
   it("the single-task page offers no Chat history anywhere: no Settings tab, no palette entry and no Recent link (#492)", async () => {

@@ -325,7 +325,7 @@ for (const size of SIZES) test.describe(`${size.width}x${size.height}`, () => {
     await check(page, "home-full");
   });
 
-  test("TH: task view — chat, approval card, error cards, Workspace activity, task chips", async ({ page }) => {
+  test("TH: task view — chat, approval card, error cards, warnings, task chips", async ({ page }) => {
     await thai(page);
     const bridge = await installFakeBridge(page, { models: MODELS, reply: MARKDOWN_REPLY });
     await page.goto(MANAGED_ROUTE);
@@ -341,9 +341,11 @@ for (const size of SIZES) test.describe(`${size.width}x${size.height}`, () => {
     await check(page, "task-model-chip");
     await page.mouse.move(0, 0);
 
+    const warnings = page.getByRole("region", { name: "คำเตือน" });
+    await expect(warnings).toHaveCount(0);
     for (const category of ["input_not_accepted", "upstream_warning", "approval_channel_unavailable", "sandbox_unavailable"]) bridge.push({ type: "activity", category });
-    await expect(page.getByText("chela รายงานข้อผิดพลาดที่ไม่ทำให้หยุดทำงาน", { exact: true })).toBeVisible();
-    await check(page, "task-workspace-activity");
+    await expect(warnings.getByText("chela รายงานข้อผิดพลาดที่ไม่ทำให้หยุดทำงาน", { exact: true })).toBeVisible();
+    await check(page, "task-warnings");
 
     bridge.push({ type: "turn_started" });
     bridge.push({ type: "approval_asked", id: "a1", nonce: "n-a1", tool: "bash", action: "ls", action_masked: true, reason: "never-shown" });

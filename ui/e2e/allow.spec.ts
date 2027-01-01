@@ -27,6 +27,14 @@ async function tabTo(page: Page, target: Locator) {
 const shot = async (page: Page, name: string) => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}.png` }); };
 const creates = (bridge: { managed: Record<string, unknown>[] }) => bridge.managed.filter((c) => c.type === "create");
 
+async function expectAllowIcon(icon: Locator, label: string) {
+  await expect(icon).toBeVisible();
+  await expect(icon).toHaveAttribute("title", label);
+  await expect(icon).toHaveAttribute("aria-hidden", "true");
+  await expect(icon.locator("svg")).toBeVisible();
+  await expect(icon).toHaveText("");
+}
+
 async function inside(page: Page, target: Locator) {
   const box = (await target.boundingBox())!;
   const view = page.viewportSize()!;
@@ -92,21 +100,21 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
         await page.keyboard.press("Enter");
         await confirm.dblclick();
         const bar = page.locator("[data-folder-bar]");
-        await expect(bar.locator("[data-allow-all]")).toHaveText(words["safety.short.allow-all"]);
+        await expectAllowIcon(bar.locator("[data-allow-all]"), words["safety.short.allow-all"]);
         expect(creates(bridge)).toHaveLength(1);
         expect(creates(bridge)[0]).toMatchObject({ sandbox: "allow-all", confirm_allow_all: true });
         expect(creates(bridge)[0]).not.toHaveProperty("ask_commands");
         expect(bridge.managed.filter((c) => c.type === "preferences")).toEqual([]);
 
         const tab = page.getByRole("tab", { name: new RegExp(`, ${words["safety.short.allow-all"]}, `) });
-        await expect(tab.locator("[data-allow-all]")).toBeVisible();
+        await expectAllowIcon(tab.locator("[data-allow-all]"), words["safety.short.allow-all"]);
         const recent = page.locator("[data-recent-item]");
         if (await recent.count() > 0) {
-          await expect(recent.first()).toHaveAccessibleName(new RegExp(`, ${words["safety.short.allow-all"]}$`));
-          await expect(recent.first().locator("[data-allow-all]")).toBeVisible();
+          await expect(recent.first()).toHaveAccessibleName(new RegExp(`, ${words["safety.short.allow-all"]}(?:, |$)`));
+          await expectAllowIcon(recent.first().locator("[data-allow-all]"), words["safety.short.allow-all"]);
         }
         const locked = page.locator('[data-chips="task"] button');
-        await expect(locked.locator("[data-allow-all]")).toBeVisible();
+        await expect(locked.locator("[data-allow-all]")).toHaveText(words["safety.short.allow-all"]);
         await expectAxeClean(page, "running");
         await shot(page, `running-${lang}-${scheme}-${width}`);
         await tabTo(page, locked);
@@ -126,7 +134,7 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
         await expect(page.locator('[data-focus-key="safety:workspace-write"]')).toBeChecked();
         await page.keyboard.press("Escape");
         const row = page.locator("[data-home-tasks] [data-allow-all]");
-        await expect(row).toBeAttached();
+        await expectAllowIcon(row, words["safety.short.allow-all"]);
         await row.scrollIntoViewIfNeeded();
         await expectAxeClean(page, "home list");
         await shot(page, `home-list-${lang}-${scheme}-${width}`);

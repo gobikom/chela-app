@@ -9,7 +9,7 @@ import type { TaskId } from "../bridge/management";
 import { Button } from "../ui/Button";
 import { Notice } from "../ui/Notice";
 import { TITLE_CHARS } from "../chat/import-chat";
-import { unsafeName } from "./drawable";
+import { unsafeName, unsafeTitle } from "./drawable";
 import type { FoundBatch, FoundResult, ImportNotice, ImportProgress } from "./import-chat";
 
 /**
@@ -115,7 +115,7 @@ function build(row: ClosedTask): HistoryEntry {
 }
 
 /** A task being closed: `whole` when the page has seen everything it said. */
-export type TaskClose = ClosedInput & { whole?: boolean; unsurePromptIds?: string[] };
+export type TaskClose = ClosedInput & { firstTitle?: string | null; whole?: boolean; unsurePromptIds?: string[] };
 type Write = { entry: HistoryEntry; part?: PagePart };
 
 /** Over what one chat may hold, the oldest messages go, never the whole text. */
@@ -161,7 +161,7 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
     if (result === "stale") return;
     const row = rowFor(entry.id);
     if (typeof result === "object" && result.entry) {
-      if (row || part?.promptIds.length === 0) closedTasks.replaceSaved({ ...rowOf(result.entry), ...(row && { id: row.id }) });
+      if (row || part?.promptIds.length === 0) closedTasks.replaceSaved({ ...rowOf(result.entry), ...(row && { id: row.id, bot: row.bot }) });
     } else if (row) {
       closedTasks.markUnsaved(row.id, result === "not_saved");
       if (result === "saved" && part) closedTasks.unload(row.id);
@@ -236,16 +236,17 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
     persist(build(row), part);
   }, [persist]);
 
-  const closeTask = useCallback(({ whole = true, unsurePromptIds = [], ...input }: TaskClose) => {
+  const closeTask = useCallback(({ firstTitle, whole = true, unsurePromptIds = [], ...input }: TaskClose) => {
     if (closedTasks.getState().some((row) => row.id === input.id)) return;
     const historyId = input.historyId ?? newHistoryId();
     const old = rowFor(historyId);
+    const name = [input.name, old?.name, firstTitle].find((option) => option != null && !unsafeTitle(option)) ?? null;
     const said = keptMessages(input.messages.filter((m) => !m.id.startsWith("m-") || cleared.current.has(historyId)));
     const all = input.messages.some((m) => m.id.startsWith("m-")) ? input.messages : [...(old?.messages ?? []), ...input.messages];
     if (said.length > 0) {
       const shown = old ? newest(all) : all;
       if (old) closedTasks.remove(old.id);
-      closedTasks.add({ ...input, historyId, name: input.name ?? old?.name ?? null, folder: input.folder ?? old?.folder ?? null,
+      closedTasks.add({ ...input, historyId, name, folder: input.folder ?? old?.folder ?? null,
         messages: shown, truncated: shown.length < all.length || old?.truncated, cut: old?.cut });
     }
     if (input.historyId === undefined) {
@@ -253,7 +254,7 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
       return;
     }
     const sent = newest(said);
-    const entry = build({ ...input, historyId, source: "closed", messages: [...sent],
+    const entry = build({ ...input, historyId, name, source: "closed", messages: [...sent],
       truncated: sent.length < said.length || (cleared.current.has(historyId) && old?.truncated === true),
       closedAt: whole && said.length === 0 && old ? old.closedAt : input.closedAt ?? Date.now() });
     const promptIds = entry.messages.map((_, at) => sent[at]?.promptId ?? null);
