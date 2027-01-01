@@ -623,6 +623,19 @@ fn a_failed_remove_clears_its_mark_so_a_later_save_still_works() {
     release(&stuck);
 }
 
+/// A removal that died on its way keeps its mark, so nothing brings the chat back, and can be asked for again.
+#[test]
+fn a_removal_that_never_finished_can_be_tried_again() {
+    let (_tmp, store) = store();
+    let mut st = State::new();
+    store.put(&mut st, &closed(1, 10)).unwrap();
+    drop(store.remove_begin(&mut st, &id(1)).unwrap());
+    assert_eq!(store.put(&mut st, &closed(1, 11)), Err(HistoryError::Stale));
+    store.remove(&mut st, &id(1)).unwrap();
+    assert!(!store.path(&id(1)).exists());
+    assert!(st.removing.is_empty());
+}
+
 /// A save from before Clear is stale while Clear's disk work is off the lock; the new generation saves after.
 #[test]
 fn a_clear_takes_its_generation_before_the_disk_work() {

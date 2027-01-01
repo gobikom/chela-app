@@ -154,6 +154,12 @@ impl Shutdown {
         state.running == 0
     }
 
+    /// The exit went on at its limit while a stop was still running: there is nothing more to wait for.
+    pub(crate) fn gave_up(&self) -> bool {
+        let state = self.lock();
+        state.done && state.running > 0
+    }
+
     /// The app is on its way out: no window is brought back.
     pub(crate) fn quitting(&self) -> bool {
         let state = self.lock();
@@ -203,9 +209,11 @@ mod tests {
             5,
             "the limit called the exit anyway"
         );
+        assert!(S.gave_up(), "a stop is still running");
         assert_eq!(S.exit_requested(9, unused, |_| {}), Exit::Proceed);
         release.send(()).unwrap();
         assert!(S.wait(Duration::from_secs(600)), "the worker ended");
+        assert!(!S.gave_up());
         assert!(
             exited.try_recv().is_err(),
             "the later end must not call it again"

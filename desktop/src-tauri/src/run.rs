@@ -2432,10 +2432,13 @@ pub(crate) fn chat_destroyed(handle: &AppHandle) {
 }
 
 /// macOS `Exit`: nothing can be held any more (`terminate:` from the Dock, or a logout), so a running stop is waited
-/// for here, then whatever it did not cover is stopped.
+/// for here, then whatever it did not cover is stopped. An exit that already ran out of time does neither again.
 #[cfg(target_os = "macos")]
 pub(crate) fn exiting(handle: &AppHandle) {
     hide_windows(handle);
+    if SHUTDOWN.gave_up() {
+        return;
+    }
     SHUTDOWN.wait(STOP_WAIT_LIMIT);
     stop(handle);
 }

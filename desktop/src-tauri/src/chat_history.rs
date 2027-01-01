@@ -847,9 +847,8 @@ impl Store {
         // Held while it goes, so no task can start to carry it on. One that already has would write it again at its
         // close, under an id recorded as removed, and what was said would be lost.
         let claim = self.claim(id).ok_or(HistoryError::NotRemoved)?;
-        if !st.removing.insert(id.to_owned()) {
-            return Err(HistoryError::NotRemoved);
-        }
+        // A mark that is already there is from a removal that never finished: nothing else can hold the claim.
+        st.removing.insert(id.to_owned());
         Ok(RemoveJob {
             store: self.clone(),
             id: id.to_owned(),
