@@ -90,8 +90,8 @@ export type Queue = {
 
 /** Error codes that refuse a `set_safety`. */
 const REFUSED = new Set(["safety_unavailable", "confirm_required"]);
-/** Messages the person can see waiting: the one a task was started with is on its way, not in the line. */
-export const messagesWaiting = (items: readonly line.QueueItem[]): number => items.filter((item) => line.isMessage(item) && !item.first).length;
+/** Messages the person can see waiting: the one a task was started with is on its way, not in the line; a handed-back first message waits like any other. */
+export const messagesWaiting = (items: readonly line.QueueItem[]): number => items.filter((item) => line.isMessage(item) && (!item.first || item.bounced === true)).length;
 /** A message the bridge holds for a change waits as much as one in the line. */
 export const messagesHeld = (s: Pick<State, "messages">): number => s.messages.filter((m) => livePrompt(m) && m.promptStatus === "held").length;
 /** Whether a message written now waits: a reply is running or owed, or others wait in a line that is moving. */

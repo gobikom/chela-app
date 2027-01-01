@@ -3,9 +3,10 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../i18n";
+import en from "../i18n/en.json";
 import { TaskOwner } from "../bridge/owner";
 import { createTaskStore, type ApprovalAsk } from "../bridge/store";
-import { ACTION_HEAD, ACTION_LIMIT, ACTION_TAIL, ARMING_MS, ApprovalCard, SHOW_APPROVAL_DETAILS, actionView, plainCommand } from "./ApprovalCard";
+import { ACTION_HEAD, ACTION_LIMIT, ACTION_TAIL, ARMING_MS, ApprovalCard, SHOW_APPROVAL_DETAILS, actionView, plainCommand, revealApproval } from "./ApprovalCard";
 
 const store = createTaskStore();
 const wrapper = ({ children }: { children: ReactNode }) => <TaskOwner store={store}>{children}</TaskOwner>;
@@ -205,7 +206,7 @@ describe("ApprovalCard", () => {
   it("Allow sends exactly the once reply, bound to the card's nonce, disables the buttons and Show, and says sending", async () => {
     withDetails();
     expect(screen.getByRole("heading", { level: 3 })).toBeVisible();
-    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
     await userEvent.click(screen.getByRole("button", { name: "Allow" }));
     expect(send.mock.calls).toEqual([[reply("once")]]);
     expect(store.getState().answering).toBe("a1");
@@ -470,10 +471,87 @@ describe("ApprovalCard", () => {
       expect(send.mock.calls).toEqual([[reply("once")]]);
     });
 
+    it("Show brings the command and answers into view the same way as arrival", async () => {
+      const a = ask({ kind: "file", masked: false, action: "ls -la" });
+      seed(a);
+      const rect = (top: number, bottom: number) => ({ top, bottom, left: 0, right: 600, width: 600, height: bottom - top, x: 0, y: top, toJSON: () => ({}) });
+      let top = 0;
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        if (this.getAttribute("role") === "log") return rect(0, 400);
+        if (this.hasAttribute("data-command-box")) return rect(300 - top, 360 - top);
+        return rect(0, 0);
+      });
+      render(<div role="log"><ApprovalCard ask={a} client={{ send }} armingMs={0} showDetails /></div>, { wrapper });
+      const log = screen.getByRole("log");
+      Object.defineProperty(log, "scrollTop", { configurable: true, get: () => top, set: (value: number) => { top = value; } });
+      await userEvent.click(screen.getByRole("button", { name: "Show the actual command" }));
+      expect(document.querySelector("[data-command-box]")).not.toBeNull();
+      expect(top).toBe(292);
+    });
+
+    it.each([
+      ["fit under the usual gap", 380, 292],
+      ["fit only with a smaller gap", 396, 296],
+      ["do not fit", 420, 292],
+    ])("answers that %s: the command stands where both show, when they can", (_what, span, expected) => {
+      const log = document.createElement("div");
+      const card = document.createElement("div");
+      card.innerHTML = "<div data-command-box></div><div data-approval-answers></div>";
+      const rect = (top: number, bottom: number) => () => ({ top, bottom }) as DOMRect;
+      let top = 0;
+      Object.defineProperty(log, "scrollTop", { get: () => top, set: (value: number) => { top = value; } });
+      log.getBoundingClientRect = rect(0, 400);
+      card.children[0]!.getBoundingClientRect = rect(300, 360);
+      card.children[1]!.getBoundingClientRect = rect(300 + span - 30, 300 + span);
+      revealApproval(log, card);
+      expect(top).toBe(expected);
+    });
+
     it("closed details: clicking Allow still answers", async () => {
       withDetails();
       await userEvent.click(screen.getByRole("button", { name: "Hide the actual command" }));
       await userEvent.click(screen.getByRole("button", { name: "Allow" }));
+      expect(send.mock.calls).toEqual([[reply("once")]]);
+    });
+
+    it("⌘⏎ scrolled out of view scrolls the command into view first, allows nothing, and works once it is visible", async () => {
+      const a = ask({ kind: "command", masked: false, action: "ls -la" });
+      seed(a);
+      render(<div role="log"><ApprovalCard ask={a} client={{ send }} armingMs={0} showDetails /></div>, { wrapper });
+      const log = screen.getByRole("log");
+      const box = document.querySelector<HTMLElement>("[data-command-box]")!;
+      let top = 0;
+      Object.defineProperty(log, "scrollTop", { configurable: true, get: () => top, set: (value: number) => { top = value; } });
+      log.getBoundingClientRect = () => ({ top: 0, bottom: 400, left: 0, right: 600, width: 600, height: 400, x: 0, y: 0, toJSON: () => ({}) });
+      box.getBoundingClientRect = () => ({ top: 500 - top, bottom: 560 - top, left: 0, right: 600, width: 600, height: 60, x: 0, y: 500 - top, toJSON: () => ({}) });
+      screen.getByRole("button", { name: "Deny" }).focus();
+      await userEvent.keyboard("{Control>}{Enter}{/Control}");
+      expect(send).not.toHaveBeenCalled();
+      expect(top).toBe(492);
+      // Said to those who cannot see the scroll.
+      expect(document.querySelector('[role="status"][data-approval-revealed]')).toHaveTextContent(en["approval.revealed"]);
+      // The same press, still held, repeats: it must not allow what it has only just shown.
+      fireEvent.keyDown(document.activeElement!, { key: "Enter", ctrlKey: true, repeat: true });
+      expect(send).not.toHaveBeenCalled();
+      // Now the command box is fully inside the log: the shortcut works as before.
+      await userEvent.keyboard("{Control>}{Enter}{/Control}");
+      expect(send.mock.calls).toEqual([[reply("once")]]);
+    });
+
+    it("⌘⏎ still allows when the command box is taller than the log: no scroll could show it whole", async () => {
+      const a = ask({ kind: "command", masked: false, action: "ls -la" });
+      seed(a);
+      render(<div role="log"><ApprovalCard ask={a} client={{ send }} armingMs={0} showDetails /></div>, { wrapper });
+      const log = screen.getByRole("log");
+      const box = document.querySelector<HTMLElement>("[data-command-box]")!;
+      let top = 0;
+      Object.defineProperty(log, "scrollTop", { configurable: true, get: () => top, set: (value: number) => { top = value; } });
+      log.getBoundingClientRect = () => ({ top: 0, bottom: 60, left: 0, right: 600, width: 600, height: 60, x: 0, y: 0, toJSON: () => ({}) });
+      box.getBoundingClientRect = () => ({ top: 200 - top, bottom: 312 - top, left: 0, right: 600, width: 600, height: 112, x: 0, y: 200 - top, toJSON: () => ({}) });
+      screen.getByRole("button", { name: "Deny" }).focus();
+      await userEvent.keyboard("{Control>}{Enter}{/Control}");
+      expect(send).not.toHaveBeenCalled();
+      await userEvent.keyboard("{Control>}{Enter}{/Control}");
       expect(send.mock.calls).toEqual([[reply("once")]]);
     });
 

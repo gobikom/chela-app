@@ -21,6 +21,9 @@ import { useSendReason } from "./send-reason";
 type Pending = {
   row: TaskId;
   history: string;
+  /** The kept chat's own name and number, so the continued task keeps them. */
+  number: number;
+  name: string | null;
   folder: string | null;
   messages: NonNullable<ClosedTask["messages"]>;
   request: string | null;
@@ -65,7 +68,7 @@ export function useContinueChat(input: {
   /** The chat's checked folder chip, or null when it must not be prefilled. */
   onChip: (row: TaskId, chip: string | null, outsideHome: boolean) => void;
   /** The new task exists (its tab may be named) and, later, is ready to type in. */
-  onTask: (task: TaskId, folder: string | null) => void;
+  onTask: (task: TaskId, folder: string | null, kept: { number: number; name: string | null }) => void;
   onReady: (task: TaskId, row: TaskId) => void;
   /** It failed, and the person may not be on the chat's page to see it there. */
   onStartError: (key: "home.not_started" | "resume.not_continued", row: TaskId) => void;
@@ -103,7 +106,7 @@ export function useContinueChat(input: {
     setResult(history, null);
     let request: string | null = null;
     const next: Pending = {
-      row: viewed.id, history, folder: info?.value.folder ?? viewed.folder, messages: viewed.messages,
+      row: viewed.id, history, number: viewed.number, name: viewed.name, folder: info?.value.folder ?? viewed.folder, messages: viewed.messages,
       request: null, task: null, before: new Set((failed ?? []).map((f) => f.task)), waiting: true, acceptedAt: null,
     };
     const sent = create({ continueChat: history, onRequest: (id) => { request = id; } });
@@ -163,7 +166,7 @@ export function useContinueChat(input: {
       return;
     }
     if (row && pending.task === null) {
-      onTask(row.task, pending.folder);
+      onTask(row.task, pending.folder, { number: pending.number, name: pending.name });
       setCarried((all) => ({ ...all, [row.task]: pending.history }));
       settle({ ...pending, task: row.task, waiting: false });
       return;

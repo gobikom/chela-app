@@ -199,7 +199,7 @@ describe("i18n", () => {
 // placeholders. The key list is spelled out so a key dropped from one catalogue, or added to English only, fails here by name.
 const HISTORY_KEYS = [
   "home.history.kept", "closed.unsaved", "closed.remove_failed", "closed.loading", "closed.load_failed", "closed.load_retry", "settings.history.counting", "settings.history.import_ready",
-  "recover.banner_title_one", "recover.banner_title_other", "recover.banner_body", "recover.row_note", "recover.last_active", "recover.task_label", "recover.chat_title", "recover.chat_body", "recover.chat_files", "closed.recovered_untitled",
+  "recover.banner_title_one", "recover.banner_title_other", "recover.banner_body", "recover.row_note", "recover.last_active", "recover.task_label", "recover.chat_title", "recover.chat_body", "recover.chat_files", "recover.too_long", "closed.recovered_untitled",
   "history.save_failed", "history.unavailable", "history.set_aside", "history.not_kept", "history.dismiss",
   "settings.history", "settings.history_hint", "settings.history_clear", "settings.history_clear_title", "settings.history_clear_confirm",
   "settings.history_clear_yes", "settings.history_clear_no", "settings.history_cleared", "settings.history_clear_failed",

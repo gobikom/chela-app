@@ -70,6 +70,15 @@ describe("Import skill… (#225, option A)", () => {
     expect(screen.queryByRole("button", { name: en["skills.imp.btn"] })).toBeNull();
   });
 
+  it("mounts the result live region empty before support is known or a result arrives", async () => {
+    vi.mocked(canImportSkills).mockReturnValue(new Promise<boolean>(() => {}));
+    taskInfo();
+    render(<Skills />, { wrapper });
+    const status = document.querySelector("[data-import-status]");
+    expect(status).not.toBeNull();
+    expect(status).toBeEmptyDOMElement();
+  });
+
   it("without a task folder is shown disabled, with the reason as text, and opens nothing", async () => {
     taskInfo(null);
     render(<Skills />, { wrapper });
@@ -321,7 +330,7 @@ describe("Import skill… (#225, option A)", () => {
       const end = await start();
       await end(outcome);
       const status = await mount();
-      expect(status.textContent).toBe(`${en[`skills.imp.${key}`]}${en["skills.imp.dismiss"]}`);
+      await waitFor(() => expect(status.textContent).toBe(`${en[`skills.imp.${key}`]}${en["skills.imp.dismiss"]}`));
       expect(status).not.toHaveFocus();
       expect(document.querySelector("[data-imported]")).toBeNull();
       cleanup();

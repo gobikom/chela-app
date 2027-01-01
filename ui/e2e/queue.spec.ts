@@ -23,6 +23,41 @@ const TEXTS = {
   th: ["เรียงใบเสร็จตามเดือน", "แล้วรวมยอดของแต่ละเดือน", "ใส่ยอดรวมในชีตใหม่", "บอกว่ามีอะไรขาดบ้าง"],
 } as const;
 
+// The page under a question takes no focus until the question is gone, which only a real browser shows.
+test("clearing all waiting messages puts the focus back in the message box", async ({ page }) => {
+  const bridge = await installFakeBridge(page, { ask: { available: true, language: "en", openTask: true } });
+  await page.goto(MANAGED_ROUTE);
+  const composer = page.getByRole("textbox", { name: en["chat.input_label"] });
+  const queue = page.locator("[data-queue]");
+  bridge.holdTurn = true;
+  for (const text of TEXTS.en.slice(0, 3)) {
+    await composer.fill(text);
+    await composer.press("Enter");
+    await expect(composer).toHaveValue("");
+  }
+  await expect(queue.locator("li")).toHaveCount(2);
+  await page.getByRole("button", { name: en["chat.interrupt"] }).click();
+  await expect.poll(() => bridge.sent.some((c) => c.type === "interrupt")).toBe(true);
+  bridge.holdTurn = false;
+  bridge.push({ type: "turn_ended", stop_reason: "interrupted" });
+  await expect(queue).toHaveAttribute("data-queue", "paused");
+
+  const ask = queue.getByRole("button", { name: en["queue.clear"], exact: true });
+  await ask.press("Enter");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(ask).toBeFocused();
+  await expect(queue.locator("li")).toHaveCount(2);
+
+  await ask.press("Enter");
+  await dialog.getByRole("button", { name: en["queue.clear"], exact: true }).press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect(queue).toHaveCount(0);
+  await expect(composer).toBeFocused();
+});
+
 for (const [lang, words] of [["en", en], ["th", th]] as const) {
   for (const scheme of ["light", "dark"] as const) {
     test(`queue messages while chela replies: ${lang} ${scheme}`, async ({ page }) => {

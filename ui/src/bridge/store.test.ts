@@ -1679,3 +1679,218 @@ describe("background state and stops", () => {
     expect(useStore.getState().backgroundSeen).toBe(false);
   });
 });
+
+describe("Allow all warning and the model after a failed retry", () => {
+  const EDIT = { sandbox: "workspace-write", ask: false } as const;
+  const ALL = { sandbox: "allow-all", ask: false } as const;
+  const info = (sandbox: "workspace-write" | "allow-all") => ({
+    type: "task_info", folder: "~", sandbox, model: "a", provider: "chatgpt", skills: null, connectors: null, confined: false,
+  }) as const;
+
+  it("leaving Allow all warns only when a command ran since it was chosen in this page, and keeps showing when the page cannot know", () => {
+    const loaded = createTaskStore();
+    loaded.getState().apply(info("allow-all"));
+    loaded.getState().apply({ type: "safety_changed", may_run: false, left_allow_all: true, level: EDIT });
+    expect(loaded.getState().safetyNotes.at(-1)?.leftAllowAll).toBe(true);
+
+    const at = (level: typeof EDIT | typeof ALL) => ({ type: "safety", changeable: true, level, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: false, heard: false }) as never;
+    const chosen = createTaskStore();
+    chosen.getState().apply(info("workspace-write"));
+    chosen.getState().apply(at(EDIT));
+    chosen.getState().apply({ type: "safety_changed", may_run: false, left_allow_all: false, level: ALL });
+    chosen.getState().apply({ type: "safety_changed", may_run: false, left_allow_all: true, level: EDIT });
+    expect(chosen.getState().safetyNotes.at(-1)?.leftAllowAll).toBe(false);
+
+    // Work in the background that only the next task_info tells of (its own event was lost) counts as well.
+    const told = (items: object[], omitted = 0) => {
+      const s = createTaskStore();
+      s.getState().apply(info("workspace-write"));
+      s.getState().apply(at(EDIT));
+      s.getState().apply({ type: "safety_changed", may_run: false, left_allow_all: false, level: ALL });
+      s.getState().apply({ ...info("allow-all"), background: { state: "ok", items, queued: 0, omitted } } as never);
+      s.getState().apply({ type: "safety_changed", may_run: false, left_allow_all: true, level: EDIT });
+      return s.getState().safetyNotes.at(-1)?.leftAllowAll;
+    };
+    expect(told([{ kind: "agent", id: "c", label: "Explore", started_ms: 1 }])).toBe(true);
+    expect(told([], 1)).toBe(true);
+    expect(told([])).toBe(false);
+    // Outside Allow all it is no reason to warn later.
+    const edits = createTaskStore();
+    edits.getState().apply({ ...info("workspace-write"), background: { state: "ok", items: [], queued: 0, omitted: 1 } } as never);
+    expect(edits.getState().allowAllCommand).toBe(false);
+
+    const warned = (tool: object, between?: (s: ReturnType<typeof createTaskStore>) => void) => {
+      const ran = createTaskStore();
+      ran.getState().apply(info("workspace-write"));
+      ran.getState().apply(at(EDIT));
+      between?.(ran);
+      ran.getState().apply({ type: "safety_changed", may_run: false, left_allow_all: false, level: ALL });
+      ran.getState().apply({ type: "turn_started" });
+      ran.getState().apply({ type: "tool_started", id: "c1", ...tool } as never);
+      ran.getState().apply({ type: "safety_changed", may_run: false, left_allow_all: true, level: EDIT });
+      return ran.getState().safetyNotes.at(-1)?.leftAllowAll;
+    };
+    expect(warned({ name: "bash", detail: { kind: "command", subject: "echo" } })).toBe(true);
+    // A helper, a connector or an unknown tool may have run a command of its own.
+    expect(warned({ name: "agent", detail: { kind: "agent" } })).toBe(true);
+    expect(warned({ name: "something" })).toBe(true);
+    expect(warned({ name: "read", detail: { kind: "read", subject: "a.txt" } })).toBe(false);
+    expect(warned({ name: "edit", detail: { kind: "edit", subject: "a.txt" } })).toBe(false);
+    // Changed while the page was away: it cannot know.
+    expect(warned({ name: "read", detail: { kind: "read", subject: "a.txt" } }, (s) => s.getState().setConnection("connecting"))).toBe(true);
+  });
+
+  const tellAll = (s: ReturnType<typeof createTaskStore>) =>
+    s.getState().apply({ type: "safety", changeable: true, level: ALL, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: false, heard: false } as never);
+
+  it.each([
+    ["an unreadable frame", (s: ReturnType<typeof createTaskStore>) => s.getState().drop("unreadable"), true],
+    ["a helper that goes on", (s: ReturnType<typeof createTaskStore>) => s.getState().apply({ type: "helper_progress", helper: 1, tools: 2, last: "read", elapsed_secs: null }), true],
+    ["work in the background", (s: ReturnType<typeof createTaskStore>) => s.getState().apply({ type: "background", state: "ready", items: [{ kind: "command", id: "b1", label: "sleep", started_ms: 1 }], queued: 0, omitted: 0 } as never), true],
+    ["an empty background list", (s: ReturnType<typeof createTaskStore>) => s.getState().apply({ type: "background", state: "ready", items: [], queued: 0, omitted: 0 } as never), false],
+    ["the same level told twice", (s: ReturnType<typeof createTaskStore>) => { tellAll(s); tellAll(s); }, false],
+    ["a helper, then the same level told twice", (s: ReturnType<typeof createTaskStore>) => {
+      tellAll(s);
+      s.getState().apply({ type: "helper_progress", helper: 1, tools: 2, last: "read", elapsed_secs: null });
+      tellAll(s);
+    }, true],
+  ] as const)("leaving Allow all after %s: the warning shows = %s", (_what, during, expected) => {
+    const s = createTaskStore();
+    s.getState().apply(info("workspace-write"));
+    s.getState().apply({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: false, heard: false } as never);
+    s.getState().apply({ type: "turn_started" });
+    s.getState().apply({ type: "helper_started", helper: 1, kind: "explore", model: null } as never);
+    s.getState().apply({ type: "safety_changed", may_run: false, left_allow_all: false, level: ALL });
+    during(s);
+    s.getState().apply({ type: "safety_changed", may_run: false, left_allow_all: true, level: EDIT });
+    expect(s.getState().safetyNotes.at(-1)?.leftAllowAll).toBe(expected);
+  });
+
+  // The Safety state and task_info may both say the new level before the line for the change comes, in either order.
+  const say = (s: ReturnType<typeof createTaskStore>, level: typeof EDIT | typeof ALL) =>
+    s.getState().apply({ type: "safety", changeable: true, level, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: false, heard: false } as never);
+  const safetyFirst = (s: ReturnType<typeof createTaskStore>) => { say(s, EDIT); s.getState().apply(info("workspace-write")); };
+  const infoFirst = (s: ReturnType<typeof createTaskStore>) => { s.getState().apply(info("workspace-write")); say(s, EDIT); };
+  const roundOfAllowAll = (s: ReturnType<typeof createTaskStore>, told: (s: ReturnType<typeof createTaskStore>) => void, command: boolean) => {
+    say(s, ALL);
+    s.getState().apply({ type: "safety_changed", may_run: false, left_allow_all: false, level: ALL });
+    s.getState().apply(info("allow-all"));
+    s.getState().apply({ type: "turn_started" });
+    if (command) s.getState().apply({ type: "tool_started", id: "c1", name: "bash", detail: { kind: "command", subject: "echo" } } as never);
+    s.getState().apply({ type: "turn_ended", stop_reason: "end_turn" });
+    told(s);
+    s.getState().apply({ type: "safety_changed", may_run: false, left_allow_all: true, level: EDIT });
+    return s.getState().safetyNotes.at(-1)?.leftAllowAll;
+  };
+  const onEdit = () => {
+    const s = createTaskStore();
+    s.getState().apply(info("workspace-write"));
+    say(s, EDIT);
+    return s;
+  };
+
+  it.each([["the Safety state first", safetyFirst], ["task_info first", infoFirst], ["both, twice", (s: ReturnType<typeof createTaskStore>) => { safetyFirst(s); infoFirst(s); }]] as const)("leaving Allow all, told by %s: warns only when a command ran", (_what, told) => {
+    expect(roundOfAllowAll(onEdit(), told, false)).toBe(false);
+    expect(roundOfAllowAll(onEdit(), told, true)).toBe(true);
+    // Each round counts for itself.
+    const twice = onEdit();
+    expect(roundOfAllowAll(twice, told, true)).toBe(true);
+    expect(roundOfAllowAll(twice, told, false)).toBe(false);
+    expect(roundOfAllowAll(twice, told, true)).toBe(true);
+  });
+
+  it.each([
+    ["an unreadable frame", (s: ReturnType<typeof createTaskStore>) => s.getState().drop("unreadable")],
+    ["a new connection", (s: ReturnType<typeof createTaskStore>) => s.getState().setConnection("connecting")],
+    ["a closed connection", (s: ReturnType<typeof createTaskStore>) => s.getState().setConnection("closed")],
+    ["lost events", (s: ReturnType<typeof createTaskStore>) => s.getState().apply({ type: "error", code: "events_lost" } as never)],
+  ] as const)("what was known of Allow all is not used after %s", (_what, lost) => {
+    expect(roundOfAllowAll(onEdit(), (s) => { safetyFirst(s); lost(s); }, false)).toBe(true);
+  });
+
+  const bash = { type: "tool_started", id: "late", name: "bash", detail: { kind: "command", subject: "echo" } };
+  const work = { state: "ok", items: [{ kind: "agent", id: "c", label: "Explore", started_ms: 1 }], queued: 0, omitted: 0 };
+  it.each([
+    ["a command", bash],
+    ["a helper's work", { type: "helper_progress", helper: 1, tools: 2, last: "read", elapsed_secs: null }],
+    ["work in the background", { type: "background", ...work }],
+    ["a task_info with work in the background", { ...info("workspace-write"), background: work }],
+  ] as const)("%s told after the new level still brings the warning", (_what, late) => {
+    expect(roundOfAllowAll(onEdit(), (s) => {
+      s.getState().apply({ type: "turn_started" });
+      s.getState().apply({ type: "helper_started", helper: 1, kind: "explore", model: null } as never);
+      safetyFirst(s);
+      s.getState().apply(late as never);
+    }, false)).toBe(true);
+  });
+
+  it("work in the background told by the task_info that ends Allow all brings the warning", () => {
+    expect(roundOfAllowAll(onEdit(), (s) => { say(s, EDIT); s.getState().apply({ ...info("workspace-write"), background: work } as never); }, false)).toBe(true);
+  });
+
+  it("Allow all chosen again before the line for leaving it: the command of the first time still counts", () => {
+    const again = (s: ReturnType<typeof createTaskStore>) => { safetyFirst(s); s.getState().apply(info("allow-all")); say(s, ALL); };
+    expect(roundOfAllowAll(onEdit(), again, true)).toBe(true);
+    expect(roundOfAllowAll(onEdit(), again, false)).toBe(false);
+    // Left a second time as well, and still no line.
+    expect(roundOfAllowAll(onEdit(), (s) => { again(s); safetyFirst(s); }, true)).toBe(true);
+    expect(roundOfAllowAll(onEdit(), (s) => { again(s); safetyFirst(s); }, false)).toBe(false);
+  });
+
+  it("Allow all left twice before a line came, the first time not watched from its start: warns", () => {
+    expect(roundOfAllowAll(onEdit(), (s) => { s.getState().drop("unreadable"); safetyFirst(s); s.getState().apply(info("allow-all")); say(s, ALL); safetyFirst(s); }, false)).toBe(true);
+  });
+
+  const helperStarts = (s: ReturnType<typeof createTaskStore>) => s.getState().apply({ type: "helper_started", helper: 1, kind: "explore", model: null } as never);
+  const helperEnds = (s: ReturnType<typeof createTaskStore>) => s.getState().apply({ type: "helper_ended", helper: 1, status: "completed", duration_secs: 1 } as never);
+  it("a helper that starts under Allow all counts, also with nothing told of its work", () => {
+    expect(roundOfAllowAll(onEdit(), (s) => { s.getState().apply({ type: "turn_started" }); helperStarts(s); safetyFirst(s); }, false)).toBe(true);
+  });
+
+  it("a helper from before Allow all that ends under it counts", () => {
+    const s = onEdit();
+    s.getState().apply({ type: "turn_started" });
+    helperStarts(s);
+    say(s, ALL);
+    s.getState().apply({ type: "safety_changed", may_run: false, left_allow_all: false, level: ALL });
+    helperEnds(s);
+    safetyFirst(s);
+    s.getState().apply({ type: "safety_changed", may_run: false, left_allow_all: true, level: EDIT });
+    expect(s.getState().safetyNotes.at(-1)?.leftAllowAll).toBe(true);
+  });
+
+  it("the line for leaving Allow all before both states: each later round still counts for itself", () => {
+    const s = onEdit();
+    for (const command of [false, true, false]) {
+      expect(roundOfAllowAll(s, () => {}, command)).toBe(command);
+      infoFirst(s);
+    }
+  });
+
+  it("the line for a change uses up what was known of Allow all", () => {
+    const s = onEdit();
+    roundOfAllowAll(s, safetyFirst, false);
+    expect(s.getState().allowAllLeft).toBeNull();
+    s.getState().apply({ type: "safety_changed", may_run: false, left_allow_all: true, level: EDIT });
+    expect(s.getState().safetyNotes.at(-1)?.leftAllowAll).toBe(true);
+  });
+
+  it("keeps the model change open after a failed retry, so Go back is offered again", () => {
+    const s = createTaskStore();
+    s.getState().setConnection("open");
+    s.getState().apply(info("workspace-write"));
+    s.getState().apply({ type: "model_switched", model: "b", provider: "chatgpt" });
+    const fail = () => {
+      s.getState().apply({ type: "turn_started" });
+      s.getState().apply({ type: "turn_failed", reason: "model_unavailable" });
+      s.getState().apply({ type: "turn_ended", stop_reason: "error" });
+    };
+    fail();
+    expect(s.getState().unanswered).toEqual({ from: "a", to: "b" });
+    // Try again sends a message, then that reply fails too.
+    s.getState().addUser("hello");
+    expect(s.getState().unanswered).toBeNull();
+    fail();
+    expect(s.getState().unanswered).toEqual({ from: "a", to: "b" });
+  });
+});

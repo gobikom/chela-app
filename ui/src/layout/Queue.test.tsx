@@ -125,6 +125,61 @@ it("Stop holds the queue; a typed message goes at once; Resume sends the rest; C
   expect(world.box()).toHaveFocus();
 });
 
+it("Clear all asks first when two or more wait; Cancel has first focus and keeps them", async () => {
+  const world = app();
+  const u = userEvent.setup();
+  await replying(world, u);
+  await u.type(world.box(), "second{Enter}third{Enter}");
+  await u.click(world.panel().getByRole("button", { name: en["chat.interrupt"] }));
+  world.end("interrupted");
+  expect(world.rows()).toEqual(["second", "third"]);
+  await u.click(world.panel().getByRole("button", { name: en["queue.clear"] }));
+  const dialog = screen.getByRole("dialog", { name: en["queue.clear_title"] });
+  expect(within(dialog).getByText(en["queue.clear_body_other"].replace("{{count}}", "2"))).toBeVisible();
+  expect(within(dialog).getByRole("button", { name: en["queue.cancel"] })).toHaveFocus();
+  await u.click(within(dialog).getByRole("button", { name: en["queue.cancel"] }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(world.rows()).toEqual(["second", "third"]);
+  await u.click(world.panel().getByRole("button", { name: en["queue.clear"] }));
+  const again = screen.getByRole("dialog", { name: en["queue.clear_title"] });
+  await u.click(within(again).getByRole("button", { name: en["queue.clear"] }));
+  expect(world.queue()).toBeNull();
+  expect(world.box()).toHaveFocus();
+});
+
+it("after a page reload says how many waiting messages were not sent, keeps no text, and clears the count", async () => {
+  sessionStorage.clear();
+  const world = app();
+  const u = userEvent.setup();
+  await replying(world, u);
+  await u.type(world.box(), "private second{Enter}private third{Enter}");
+  await waitFor(() => expect(Object.keys(sessionStorage).map((key) => sessionStorage.getItem(key) ?? "")).toContain("2"));
+  const values = Object.keys(sessionStorage).map((key) => sessionStorage.getItem(key) ?? "");
+  for (const value of values) expect(value).not.toMatch(/private/);
+  cleanup();
+  const again = app();
+  await waitFor(() => expect(document.querySelector("[data-queue-reload]")).toHaveTextContent(en["queue.reload_lost_other"].replace("{{count}}", "2")));
+  expect(Object.keys(sessionStorage).some((key) => key.startsWith("chela.waiting-count."))).toBe(false);
+  await replying(again, u);
+  expect(document.querySelector("[data-queue-reload]")).toBeNull();
+  sessionStorage.clear();
+});
+
+it("the question of Clear all goes away once fewer than two wait", async () => {
+  const world = app();
+  const u = userEvent.setup();
+  await replying(world, u);
+  await u.type(world.box(), "second{Enter}third{Enter}");
+  await u.click(world.panel().getByRole("button", { name: en["chat.interrupt"] }));
+  world.end("interrupted");
+  const remove = world.panel().getByRole("button", { name: "Remove waiting message 1" });
+  await u.click(world.panel().getByRole("button", { name: en["queue.clear"] }));
+  expect(screen.getByRole("dialog", { name: en["queue.clear_title"] })).toBeVisible();
+  fireEvent.click(remove);
+  expect(world.rows()).toEqual(["third"]);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
 it("edits and removes a waiting message, with the focus somewhere sensible, and sends nothing while it is edited", async () => {
   const world = app();
   const u = userEvent.setup();

@@ -166,6 +166,23 @@ it("a closed chat's attached-note line uses its own fixed text, not the imported
   expect(document.body.textContent).not.toMatch(/chat\.closed_note|Imported chat attached/);
 });
 
+it("goes to the last message once per chat: a refresh keeps the reader's place", () => {
+  const tall = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(700);
+  try {
+    const view = (n: number) => <ClosedTaskView task={{ ...row("imported-codex"), messages: Array.from({ length: n }, (_, i) => ({ id: `m${i}`, role: "user" as const, text: `text ${i}` })) }}
+      onBack={() => {}} onSave={() => {}} onRemove={() => {}} />;
+    const { rerender } = render(view(1));
+    const scroller = document.querySelector<HTMLElement>("[data-closed-scroll]")!;
+    expect(scroller.scrollTop).toBe(700);
+    scroller.scrollTop = 20;
+    rerender(view(2));
+    expect(screen.getByText("text 1")).toBeVisible();
+    expect(scroller.scrollTop).toBe(20);
+  } finally {
+    tall.mockRestore();
+  }
+});
+
 it("Send hands the typed text to onContinue", async () => {
   const onContinue = vi.fn();
   render(<ClosedTaskView task={row("imported-codex")} onBack={() => {}} onSave={() => {}} onRemove={() => {}} onContinue={onContinue} start={start} />);

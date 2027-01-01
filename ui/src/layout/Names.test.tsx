@@ -69,7 +69,9 @@ describe("Skills names", () => {
     expect(group(en["skills.group_project_commands"])).toHaveAttribute("aria-expanded", "true");
     expect(group(en["skills.group_other"])).toHaveAttribute("aria-expanded", "false");
     expect(within(group(en["skills.group_other"])).getByText("1")).toBeInTheDocument();
-    expect(screen.getByText("2 skills were not shown because their names can't be used, or the list is too long.")).toBeInTheDocument();
+    const hidden = screen.getByText(en["skills.hidden_other"].replace("{{count}}", "2"));
+    expect(hidden).toBeInTheDocument();
+    expect(hidden).toHaveTextContent("rename their files or folders");
     expect(screen.queryByText(en["skills.names_hidden"])).toBeNull();
   });
   it("gate on, an older chela: no names and an honest line, still the count", () => {

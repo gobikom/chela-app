@@ -173,6 +173,48 @@ describe("tool steps in the chat", () => {
   });
 });
 
+describe("approval arrives and stopping", () => {
+  it("does not pull a reader who was further up down when an approval arrives and the layout changes", () => {
+    const rect = (top: number, bottom: number) => ({ top, bottom, left: 0, right: 600, width: 600, height: bottom - top, x: 0, y: top, toJSON: () => ({}) });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute("data-approval-card") ? rect(100, 580) : rect(0, 0);
+    });
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { frames.push(callback); return frames.length; });
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+    render(<Chat client={client} />, { wrapper });
+    const log = screen.getByRole("log") as HTMLElement;
+    let top = 0;
+    const sizes = () => (log.querySelector("[data-approval-card]") ? { scrollHeight: 800, clientHeight: 800 } : { scrollHeight: 500, clientHeight: 200 });
+    Object.defineProperty(log, "scrollHeight", { configurable: true, get: () => sizes().scrollHeight });
+    Object.defineProperty(log, "clientHeight", { configurable: true, get: () => sizes().clientHeight });
+    Object.defineProperty(log, "scrollTop", { configurable: true, get: () => top, set: (value: number) => { top = value; } });
+    act(() => {
+      const s = useStore.getState();
+      s.apply({ type: "turn_started" });
+      s.apply({ type: "approval_asked", id: "a1", nonce: "n-a1", tool: "edit_file", action: "change a file", action_masked: true, reason: "r" });
+    });
+    act(() => { for (const callback of frames.splice(0)) callback(0); });
+    expect(screen.getByRole("group")).toBeInTheDocument();
+    // The card keeps no bottom margin of its own, so the room kept for "Jump to latest" does not lift a long command out of view.
+    expect(document.querySelector("[data-approval-card]")).not.toHaveClass("mb-4");
+    expect(top).toBe(0);
+  });
+
+  it("shows Stopping… at once after Stop until the turn ends, announced once", () => {
+    render(<Chat client={client} />, { wrapper });
+    act(() => useStore.getState().apply({ type: "turn_started" }));
+    fireEvent.click(screen.getByRole("button", { name: en["chat.interrupt"] }));
+    const stopping = screen.getByText(en["chat.stopping"]);
+    expect(stopping).toBeVisible();
+    expect(stopping).toHaveAttribute("role", "status");
+    expect(screen.getAllByText(en["chat.stopping"])).toHaveLength(1);
+    act(() => useStore.getState().apply({ type: "turn_ended", stop_reason: "interrupted" }));
+    expect(screen.queryByText(en["chat.stopping"])).toBeNull();
+    expect(screen.getByText(en["chat.stopped_by_you"])).toHaveAttribute("role", "status");
+  });
+});
+
 describe("a repeated message that chela skips", () => {
   it("says so in one fixed line after the bubble, and the next message clears it", () => {
     render(<Chat client={client} />, { wrapper });

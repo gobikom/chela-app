@@ -128,11 +128,15 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
   const scroller = useRef<HTMLDivElement>(null);
   const searching = useRef(false);
   useEffect(() => { heading.current?.focus(); }, [task.id]);
-  // Open at the newest message (#507), as the live chat does. Only when the chat changes, so Find and a refresh keep their place.
+  // Open at the newest message (#507), as the live chat does, once its text is there. Only once per chat, so Find and a refresh keep their place.
+  const scrolledFor = useRef<string | null>(null);
   useEffect(() => {
+    if (load !== undefined || scrolledFor.current === task.id) return;
     const el = scroller.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [task.id]);
+    if (!el) return;
+    scrolledFor.current = task.id;
+    el.scrollTop = el.scrollHeight;
+  }, [task.id, load, task.messages]);
   // Esc is Back from anywhere (focus may be on the body), unless a popover, dialog, menu or the palette owns the key,
   // or the find bar is open (its field closes the bar and stops the key first; with focus elsewhere Esc does nothing).
   const back = useRef(onBack);
@@ -222,7 +226,7 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
               </div>
             )
             : task.messages === null
-            ? <Card as="p" pad="sm" size="13" tone="muted" data-closed-too-long>{t("closed.too_long")}</Card>
+            ? <Card as="p" pad="sm" size="13" tone="muted" data-closed-too-long>{t(task.recoveredTooLong === true ? "recover.too_long" : "closed.too_long")}</Card>
             : <ul id={`${FIND_ID}-log`} aria-label={t(imported ? "closed.log_imported" : "closed.log")} className="m-0 flex list-none flex-col gap-2.5 p-0">{task.messages.map((message) => <Bubble key={message.id} message={message} source={task.source} />)}</ul>}
         </div>
       </div>

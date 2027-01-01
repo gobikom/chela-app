@@ -133,7 +133,8 @@ describe("Add files", () => {
     expect(document.querySelector("[data-file-end]")!.textContent).toBe(end);
   });
 
-  it.each(["תקציב report 2026.xlsx", "report ملف (1).csv"])("draws a name with right-to-left letters as one run (%s)", async (name) => {
+  it("draws a name that starts right-to-left as one run", async () => {
+    const name = "תקציב report 2026.xlsx";
     host(async () => found(name));
     render(<Harness folder="~/Work" />);
     fireEvent.click(add());
@@ -141,6 +142,39 @@ describe("Add files", () => {
     const shown = document.querySelector("[data-file] bdi")!;
     expect(shown.children).toHaveLength(0);
     expect(shown.textContent).toBe(name);
+  });
+
+  it("keeps the extension of a long left-to-right name with a right-to-left word", async () => {
+    const name = "reports/quarterly ملف summary for the team expenses.xlsx";
+    host(async () => found(name));
+    render(<Harness folder="~/Work" />);
+    fireEvent.click(add());
+    await screen.findByRole("list");
+    const shown = document.querySelector("[data-file] bdi")!;
+    expect(shown).toHaveAttribute("title", name);
+    // The end, with the extension, is still its own piece: only what is before it shrinks.
+    expect(shown.querySelector("[data-file-end]")).toHaveTextContent("nses.xlsx");
+    expect([...shown.children].filter((part) => !part.hasAttribute("aria-hidden")).map((part) => part.textContent)).toEqual([name]);
+  });
+
+  it.each([
+    ["quarterly report for the team ملف.xlsx", ".xlsx"],
+    ["quarterly report for the team ملف 26.xlsx", " 26.xlsx"],
+  ])("never cuts a right-to-left word in two (%s)", async (name, end) => {
+    host(async () => found(name));
+    render(<Harness folder="~/Work" />);
+    fireEvent.click(add());
+    await screen.findByRole("list");
+    expect(document.querySelector("[data-file-end]")!.textContent).toBe(end);
+  });
+
+  it("draws a name that ends right-to-left as one run", async () => {
+    host(async () => found("quarterly report ملف"));
+    render(<Harness folder="~/Work" />);
+    fireEvent.click(add());
+    await screen.findByRole("list");
+    expect(document.querySelector("[data-file-end]")).toBeNull();
+    expect(document.querySelector("[data-file] bdi")!.textContent).toBe("quarterly report ملف");
   });
 
   it.each(["data-palette", "role"])("adds nothing from a drop while something covers the box (%s)", (attribute) => {
