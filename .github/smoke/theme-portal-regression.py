@@ -40,6 +40,7 @@ def run(root, path, *, harness=HARNESS, theme_only=True, **extra):
         env["CHELA_APP_SMOKE_ONLY"] = "theme-portal"
     else:
         env.pop("CHELA_APP_SMOKE_ONLY", None)
+    env.pop("CHELA_APP_SMOKE_PART", None)
     return run_group([BASH, str(harness)], env=env, timeout=RUN_TIMEOUT)
 
 
