@@ -684,14 +684,20 @@ for (const lang of ["en", "th"] as const) for (const anchor of ["auto", "none"] 
       await run.clickable();
       if (anchor === "none") await page.addStyleTag({ content: '[role="log"] { overflow-anchor: none !important; }' });
       const placed = await run.at();
-      // A key scrolls smoothly: its end is an event.
-      await run.log.evaluate((el) => { el.addEventListener("scrollend", () => { el.dataset.rested = ""; }, { once: true }); });
       if (hand === "keys") {
         await run.log.focus();
         await page.keyboard.press("PageUp");
       } else await run.log.evaluate((el) => { el.scrollTop -= 200; }); // what a dragged thumb does: a scroll, and no other input
-      await expect(run.log).toHaveAttribute("data-rested", "");
-      expect(await run.at()).toBeLessThan(placed);
+      await expect.poll(run.at).toBeLessThan(placed);
+      // A key scrolls smoothly, and WebKit moves on after `scrollend`: at rest is the same place for ten frames.
+      await run.log.evaluate((el) => new Promise<void>((done) => {
+        let [last, same] = [el.scrollTop, 0];
+        const look = () => {
+          [same, last] = [el.scrollTop === last ? same + 1 : 0, el.scrollTop];
+          if (same >= 10) done(); else requestAnimationFrame(look);
+        };
+        requestAnimationFrame(look);
+      }));
       await run.settled();
       const left = await run.at();
       await run.edit();
@@ -702,4 +708,75 @@ for (const lang of ["en", "th"] as const) for (const anchor of ["auto", "none"] 
       expect(await run.at()).toBe(left);
     });
   }
+}
+
+// Two command steps above a question, on a window tall enough to open one without scrolling.
+async function stepAbove(page: Page, lang: "en" | "th", height: number, lines = 1) {
+  const run = await waitingDuringReply(page, lang, 6);
+  await page.setViewportSize({ width: 960, height });
+  const command = Array.from({ length: lines }, (_, i) => `printf ${i}`).join("\n");
+  for (const id of ["a", "b"]) {
+    run.bridge.push({ type: "tool_started", id, name: "bash", detail: { kind: "command", subject: "printf" }, command });
+    run.bridge.push({ type: "tool_finished", id, ok: true, code: "ok" });
+  }
+  await run.ask(ASKS.short);
+  await run.clickable();
+  const row = page.getByRole("button", { name: run.words["chat.step.command.done"] }).first();
+  const toggle = async (open: boolean) => {
+    await row.click();
+    await expect(row).toHaveAttribute("aria-expanded", String(open));
+    await run.settled();
+  };
+  return { ...run, toggle };
+}
+
+for (const lang of ["en", "th"] as const) {
+  for (const words of [false, true]) test(`a step opened and closed again holds nothing: ${lang}${words ? ", words arrive late" : ""}`, async ({ page }) => {
+    const run = await stepAbove(page, lang, 900);
+    const placed = await run.at();
+    await run.toggle(true);
+    await run.toggle(false);
+    expect(await run.at()).toBe(placed);
+    if (words) {
+      run.bridge.push({ type: "text", text: MORE });
+      await expect(run.log).toContainText("And a third.");
+      await run.settled();
+      await run.clickable();
+    }
+    const before = await run.at();
+    await run.edit();
+    // The log is placed again as it gets shorter.
+    await expect.poll(run.at).toBeGreaterThan(before);
+    await run.clickable();
+  });
+
+  test(`a step left open with Allow and Deny still on screen: Edit keeps them there: ${lang}`, async ({ page }) => {
+    const run = await stepAbove(page, lang, 900);
+    const placed = await run.at();
+    await run.toggle(true);
+    expect(await run.at()).toBe(placed);
+    await run.clickable();
+    await run.edit();
+    await run.clickable();
+  });
+
+  // 900 leaves the log scrolled down; 960 has it at the very top.
+  for (const height of [900, 960]) test(`a step left open that pushed the question out of view is not pulled back: ${lang} ${height}`, async ({ page }) => {
+    const run = await stepAbove(page, lang, height, 20);
+    const placed = await run.at();
+    if (height === 960) expect(placed).toBe(0);
+    await run.toggle(true);
+    await expect.poll(run.answersSeen).toBe(false);
+    expect(await run.at()).toBe(placed);
+    await run.edit();
+    await run.settled();
+    expect(await run.at()).toBe(placed);
+    run.bridge.push({ type: "text", text: MORE });
+    await expect(run.log).toContainText("And a third.");
+    await run.settled();
+    expect(await run.at()).toBe(placed);
+    // Closed again, the question is placed as before.
+    await run.toggle(false);
+    await run.clickable();
+  });
 }

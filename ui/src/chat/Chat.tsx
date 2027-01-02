@@ -892,6 +892,9 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     let last: number | null = null;
     // Where the card stood in the log when it was last placed.
     let stood = 0;
+    let height = 0;
+    // What the person opened or closed in the log outside the card.
+    const opened = new Set<Element>();
     // Scroll anchoring would move the log for words drawn above the card, which reads as a scroll by hand. WebKit has
     // none; without it a scroll position that moved was moved by the person (or to the end).
     view.style.overflowAnchor = "none";
@@ -904,19 +907,24 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       const answers = card.querySelector("[data-approval-answers]")?.getBoundingClientRect();
       return answers ? answers.bottom - view.getBoundingClientRect().bottom : null;
     };
+    // Something they opened is still open and has the card away from where it was placed.
+    const pushed = () => Math.abs(standing() - stood) > 1 && [...opened].some((it) => it.isConnected && it.getAttribute("aria-expanded") === "true");
     const place = () => {
       // One a frame, and never put off: words still being drawn would otherwise keep it waiting.
       frame ||= requestAnimationFrame(() => {
         frame = 0;
         // Scrolled by hand since: it is left where it was put.
         if (moved() && !atEnd()) return;
+        // Pushed away by an opening, the log stays, unless it then shrinks over answers that were on the screen.
+        const away = pushed();
         // Past the end is clamped to the end by the browser.
-        revealApproval(view, card);
+        if (!away) { opened.clear(); revealApproval(view, card); }
+        const shrunk = height - view.clientHeight;
         // A command already read keeps its answers on the screen when the log gets shorter, but two lines of it stay.
         const hidden = below();
         const box = commandBox();
         const top = view.getBoundingClientRect().top;
-        if (hidden !== null && hidden > 1 && read.current?.ask === asked && (!box || box.textContent === read.current.command)) {
+        if (hidden !== null && hidden > 1 && (!away || hidden <= shrunk + 1) && read.current?.ask === asked && (!box || box.textContent === read.current.command)) {
           const most = box ? box.getBoundingClientRect().bottom - top - 48 : Infinity;
           view.scrollTop += Math.max(0, Math.min(hidden + 8, most));
         }
@@ -928,7 +936,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           }
         }
         last = view.scrollTop;
-        stood = standing();
+        height = view.clientHeight;
+        if (!away) stood = standing();
       });
     };
     // What is drawn above the card moves it without changing the size of the log or the card.
@@ -938,11 +947,16 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       // Content got shorter and the browser cut the position back to the new end: nobody scrolled.
       else if (view.scrollTop < last && atEnd()) last = view.scrollTop;
     };
-    // Hide and Show are the person's own: the card is placed again, not left as if scrolled by hand. Something else they
-    // open in the log is theirs to read: the log is left where it is.
+    // Hide and Show are the person's own: the card is placed again. Something else
+    // they open in the log is theirs to read.
     const toggled = (event: Event) => {
       const toggle = (event.target as Element).closest("[aria-expanded]");
-      if (toggle) last = card.contains(toggle) ? null : -1;
+      if (!toggle) return;
+      // The card's own resize places it. Placed from here as well, WebKit can still move the log afterwards.
+      if (card.contains(toggle)) { opened.clear(); last = null; return; }
+      opened.add(toggle);
+      // Looked at once it has drawn: an opening that did not move the card holds nothing.
+      place();
     };
     view.addEventListener("click", toggled, true);
     place();
