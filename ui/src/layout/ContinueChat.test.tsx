@@ -1,6 +1,8 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
 // "Continue in chela" on an imported chat (#352): the composer, the start path, and what is shown versus what is sent.
 import { composeWithFiles } from "../chat/files-prompt";
+import { buildContinue, CONTINUE_OMITTED, CONTINUE_PROMPT_BYTES } from "../chat/continue-prompt";
+import { promptWireBytes } from "../bridge/prompt-limit";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -323,6 +325,27 @@ it("measures the whole prompt: a request too big even with the whole chat trimme
   await ctx.user.click(within(ctx.queue).getByRole("button", { name: en["queue.save"] }));
   expect(field).toHaveValue(long);
   expect(screen.getByText(en["error.prompt_too_long"])).toBeVisible();
+});
+
+it("refuses a request that would leave none of the earlier chat, and leaves the message as it was", async () => {
+  const ctx = await held();
+  await ctx.user.click(within(ctx.queue).getByRole("button", { name: "Edit waiting message 1" }));
+  const field = within(ctx.queue).getByRole("textbox", { name: "Waiting message 1" });
+  // Room for the framing alone: a prompt built again would fit, with nothing of the chat in it.
+  const frame = promptWireBytes(buildContinue({ source: "claude-code", messages: [], text: "" }).prompt);
+  const long = "x".repeat(CONTINUE_PROMPT_BYTES - frame - CONTINUE_OMITTED.length - 10);
+  const bare = buildContinue({ source: "claude-code", messages: [{ role: "user", text: "y".repeat(100) }], text: long });
+  expect(bare.sent).toEqual([]);
+  expect(promptWireBytes(bare.prompt)).toBeLessThanOrEqual(CONTINUE_PROMPT_BYTES);
+  fireEvent.change(field, { target: { value: long } });
+  await ctx.user.click(within(ctx.queue).getByRole("button", { name: en["queue.save"] }));
+  expect(field).toHaveValue(long);
+  expect(screen.getByText(en["error.prompt_too_long"])).toBeVisible();
+  await ctx.user.click(within(ctx.queue).getByRole("button", { name: en["queue.cancel"] }));
+  await ctx.user.click(within(ctx.queue).getByRole("button", { name: en["queue.resume"] }));
+  await waitFor(() => expect(ctx.prompts()).toHaveLength(1));
+  expect(ctx.prompts()[0]!.text).toContain(`Claude Code: Here is a plan ${SECRET}`);
+  expect(ctx.prompts()[0]!.text.endsWith("<<<IMPORTED CHAT END>>>\n\nBook the hotel")).toBe(true);
 });
 
 // The Resume button is off while a row is edited; a message chela gave back goes on by itself at the next Safety report.

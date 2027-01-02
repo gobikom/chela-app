@@ -189,6 +189,8 @@ it.each(["save", "cancel", "remove"] as const)("turns Resume off while a row is 
   expect(resume()).toBeEnabled();
   await user.click(screen.getByRole("button", { name: "Edit waiting message 1" }));
   expect(resume()).toBeDisabled();
+  // And says why, by the editor's own line.
+  expect(resume()).toHaveAccessibleDescription(/Sending waits until you finish/);
   expect(screen.getByRole("button", { name: en["queue.clear"] })).toBeEnabled();
   expect(screen.getByRole("button", { name: "Remove waiting message 2" })).toBeEnabled();
   if (how === "remove") act(() => { queue.remove(queue.store.getState().items[0]!.id); });

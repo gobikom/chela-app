@@ -18,7 +18,9 @@ import { promptWireBytes } from "./prompt-limit";
 export type Level = SafetyLevel;
 /** `first`: the message Home started the task with, with what its bubble shows. */
 /** `bounced`: the bridge gave it back once already, so it does not go again by itself. */
-export type MessageItem = { kind: "message"; id: string; readonly promptId: string; text: string; files: readonly AttachedFile[]; limit: Level | null; base: Level | null; first?: { display?: PromptDisplay }; bounced?: true; uncertainSteer?: string };
+/** A first message as it was before its earlier chat was first trimmed: every later save starts here. Memory only. */
+type Untrimmed = { prompt: string; request: string; earlier: NonNullable<PromptDisplay["earlier"]> };
+export type MessageItem = { kind: "message"; id: string; readonly promptId: string; text: string; files: readonly AttachedFile[]; limit: Level | null; base: Level | null; first?: { display?: PromptDisplay; untrimmed?: Untrimmed }; bounced?: true; uncertainSteer?: string };
 export type ModelItem = { kind: "model"; id: string; model: string; failed?: true };
 export type QueueItem = MessageItem | ModelItem;
 export type PauseReason = "stopped" | "failed" | "unsent" | "ended" | "lost" | "closing" | "change";
@@ -125,16 +127,22 @@ export function editedMessage(item: MessageItem, text: string): MessageItem | nu
     return { ...item, text, first: { display: { ...display, text: composeWithFiles(text, item.files), files } } };
   }
   if (display.earlier) {
-    let prompt = replaceRequest(item.text, display.text, text);
+    const whole = item.first?.untrimmed ?? { prompt: item.text, request: display.text, earlier: display.earlier };
+    let prompt = replaceRequest(whole.prompt, whole.request, text);
     if (prompt === null) return null;
-    let { earlier } = display;
+    let { earlier } = whole;
+    let untrimmed: Untrimmed | undefined;
     // No room beside the chat: built again, so that its oldest messages give way to the longer request.
     if (display.note && promptWireBytes(prompt) > CONTINUE_PROMPT_BYTES) {
       const built = buildContinue({ source: display.note, messages: earlier.messages, text });
-      prompt = built.prompt;
-      earlier = { messages: built.sent, omitted: built.omitted || earlier.omitted };
+      // Where none of the chat would be left it stays too long, and is refused rather than sent without it.
+      if (built.sent.length > 0 || earlier.messages.length === 0) {
+        prompt = built.prompt;
+        earlier = { messages: built.sent, omitted: built.omitted || earlier.omitted };
+        untrimmed = whole;
+      }
     }
-    return { ...item, text: prompt, first: { display: { ...display, text, earlier } } };
+    return { ...item, text: prompt, first: { display: { ...display, text, earlier }, ...(untrimmed && { untrimmed }) } };
   }
   // The bubble stood for the prompt (a bot's setup): once the words change, it shows what is sent.
   return text === item.text.trim() ? item : { ...item, text, first: { display: { ...display, text } } };

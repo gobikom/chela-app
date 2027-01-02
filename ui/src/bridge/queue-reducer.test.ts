@@ -667,6 +667,37 @@ describe("a longer request beside an earlier chat that already fills the prompt 
     expect(promptWireBytes(edited.text)).toBeGreaterThan(CONTINUE_PROMPT_BYTES);
   });
 
+  it.each([["whole turns", long], ["a cut turn", [{ role: "user" as const, text: "z".repeat(80_000) }]]])("gives %s back when the request gets shorter again", (_, messages) => {
+    const item = full(messages);
+    const back = editedMessage(editedMessage(item, words)!, "go")!;
+    expect(back.text).toBe(item.text);
+    expect(back.first!.display!.earlier).toEqual(item.first.display.earlier);
+    expect(back.first).toEqual({ display: item.first.display });
+  });
+
+  it("trims from the whole chat each time, not from what the last edit left", () => {
+    const item = full(long);
+    const longer = `go ${"y".repeat(9_000)}`;
+    const twice = editedMessage(editedMessage(item, longer)!, words)!;
+    const once = editedMessage(item, words)!;
+    expect(twice.text).toBe(once.text);
+    expect(twice.first!.display).toEqual(once.first!.display);
+    expect(editedMessage(twice, "go")!.text).toBe(item.text);
+  });
+
+  it("does not drop the whole chat to make room: the prompt stays too long", () => {
+    const item = full(long);
+    // A request that leaves room for the framing alone.
+    const frame = promptWireBytes(buildContinue({ source: "closed", messages: [], text: "" }).prompt);
+    const request = "y".repeat(CONTINUE_PROMPT_BYTES - frame - CONTINUE_OMITTED.length - 10);
+    const bare = buildContinue({ source: "closed", messages: item.first.display.earlier.messages, text: request });
+    expect(bare.sent).toEqual([]);
+    expect(promptWireBytes(bare.prompt)).toBeLessThanOrEqual(CONTINUE_PROMPT_BYTES);
+    const edited = editedMessage(item, request)!;
+    expect(promptWireBytes(edited.text)).toBeGreaterThan(CONTINUE_PROMPT_BYTES);
+    expect(edited.first!.display!.earlier).toEqual(item.first.display.earlier);
+  });
+
   it("keeps everything before the request byte for byte where the edit fits", () => {
     const item = full(long);
     const edited = editedMessage(item, "no")!;
