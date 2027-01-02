@@ -316,6 +316,16 @@ it("shows the edited request on the card of a task that failed before sending", 
   expect(card.querySelector("[data-held-text]")).toHaveTextContent(/^Book a train$/);
 });
 
+// The request typed and not saved goes to the card alone: the chat before it stays with the held prompt.
+it("shows the request as typed on the card when the task fails while it is edited", async () => {
+  const ctx = await held();
+  await rewrite(ctx, "Book a train");
+  ctx.snapshot([{ ...ctx.row, phase: "failed" }]);
+  const card = await screen.findByRole("region", { name: en["notsent.title"] });
+  expect(card.querySelector("[data-held-text]")).toHaveTextContent(/^Book a train$/);
+  expect(ctx.prompts()).toEqual([]);
+});
+
 it("measures the whole prompt: a request too big even with the whole chat trimmed away keeps the editor open and says so", async () => {
   const ctx = await held();
   await ctx.user.click(within(ctx.queue).getByRole("button", { name: "Edit waiting message 1" }));

@@ -77,6 +77,10 @@ export type Queue = {
   dismiss: (tell: Sender["safety"]) => boolean;
   steer: (id: string, hasSkill: (text: string) => boolean, tell: (command: Extract<UiCommand, { type: "steer" }>) => boolean) => void;
   edit: (id: string | null) => void;
+  /** What is typed in the open editor. It is not saved: nothing is sent from it. */
+  typed: (item: MessageItem, text: string) => void;
+  /** The first message with the words typed and not saved, for the "not sent" card; null when there is none to show. */
+  unsavedFirst: () => MessageItem | null;
   save: (id: string, text: string) => MessageItem | undefined;
   remove: (id: string) => Discarded;
   clear: () => Discarded;
@@ -118,6 +122,8 @@ function createQueue(task: TaskStore): Queue {
   const get = store.getState;
   // Another window's commands must not be taken for this one's.
   let command = Math.floor(Math.random() * 1e9);
+  // Not in the store: nothing is drawn from it. It ends with Save, Cancel or another edit, not with the row.
+  let draft: { item: MessageItem; text: string } | null = null;
   let spoken = 0;
   let returnedSteer: { rowId: string; replyId: string } | null = null;
   const say = (key: string, count?: number) => store.setState({ said: { n: ++spoken, key, ...(count !== undefined && { count }) } });
@@ -396,9 +402,15 @@ function createQueue(task: TaskStore): Queue {
         if (get().steer?.request === request) say("queue.steerPending");
       } else dispatch({ type: "settle_steer", request, outcome: "returned" });
     },
-    edit: (id) => dispatch({ type: "edit", id }),
+    edit: (id) => { draft = null; dispatch({ type: "edit", id }); },
+    typed: (item, text) => { draft = { item, text }; },
+    unsavedFirst: () => {
+      const text = draft?.text.trim();
+      return draft?.item.first && text ? line.editedMessage(draft.item, text) : null;
+    },
     save: (id, text) => {
       if (get().steer?.rowId === id) return;
+      draft = null;
       dispatch({ type: "save", id, text });
       say("queue.said.saved");
       return get().items.find((item): item is MessageItem => item.id === id && line.isMessage(item));

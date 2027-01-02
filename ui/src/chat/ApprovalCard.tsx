@@ -111,7 +111,9 @@ export function revealApproval(log: HTMLElement, card: HTMLElement): void {
     const available = logRect.bottom - logRect.top;
     if (span > available - margin && span <= available) margin = Math.max(0, available - span);
   }
-  log.scrollTop += firstRect.top - logRect.top - margin;
+  // Up to the next whole pixel: the browser snaps the position, and answers set flush with the bottom of the log must not
+  // be left a fraction under it.
+  log.scrollTop = Math.ceil(log.scrollTop + firstRect.top - logRect.top - margin - 0.01);
 }
 
 /**
@@ -284,6 +286,7 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
   return (
     // The group only listens for its two shortcuts while focus is already on one of its own controls.
     <section ref={root} role="group" aria-labelledby={total > 1 ? `${title} ${position}` : title} data-approval-card="" data-armed={armed || undefined}
+      data-command-hidden={(ask.kind === "command" && !open && view !== null && view.kind !== "unsafe") || undefined}
       onKeyDown={onKeyDown}
       onFocus={() => { focused.current = true; }}
       onBlur={(event) => {
