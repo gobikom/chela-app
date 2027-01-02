@@ -410,3 +410,38 @@ fn clearing_home_scope_for_folder_switch_revokes_existing_and_late_results() {
             .is_ok()
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_stopped_tasks_file_can_be_removed_but_never_through_another_scope() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = Cache::new(root.path().join("cache")).unwrap();
+    let scopes = Scopes::default();
+    scopes.activate(5, "/first".into(), None);
+    scopes.activate(6, "/other".into(), None);
+    let id = cache.add(&task(5), "sample.png", PNG, true).unwrap().id;
+    scopes.forget_task(5);
+    // Another task (one never seen too), a draft that is bound and one that is not, and a scope of no known shape.
+    assert!(scopes.remove(&task(6), &id, &cache).is_err());
+    assert!(scopes.remove(&task(7), &id, &cache).is_err());
+    scopes
+        .bind_draft(DRAFT, "/first".into(), None, Some(&cache))
+        .unwrap();
+    assert!(scopes.remove(DRAFT, &id, &cache).is_err());
+    assert!(scopes.remove(OTHER, &id, &cache).is_err());
+    assert!(scopes.remove("task:5", &id, &cache).is_err());
+    assert!(cache.preview(&id).is_some());
+    scopes.remove(&task(5), &id, &cache).unwrap();
+    assert!(cache.preview(&id).is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_draft_without_its_binding_cannot_remove_its_file() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = Cache::new(root.path().join("cache")).unwrap();
+    let scopes = Scopes::default();
+    let id = cache.add(DRAFT, "sample.png", PNG, true).unwrap().id;
+    assert!(scopes.remove(DRAFT, &id, &cache).is_err());
+    assert!(cache.preview(&id).is_some());
+}

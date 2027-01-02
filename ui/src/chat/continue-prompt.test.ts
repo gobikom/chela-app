@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildContinue, buildContinuePrompt, CONTINUE_END, CONTINUE_OMITTED, CONTINUE_PROMPT_BYTES, CONTINUE_START } from "./continue-prompt";
+import { buildContinue, buildContinuePrompt, CONTINUE_END, CONTINUE_OMITTED, CONTINUE_PROMPT_BYTES, CONTINUE_START, replaceRequest } from "./continue-prompt";
 
 const size = (s: string) => new TextEncoder().encode(s).length;
 const msgs = [{ role: "user" as const, text: "Plan my trip" }, { role: "assistant" as const, text: "Here is a plan" }];
@@ -148,5 +148,24 @@ describe("buildContinuePrompt, closed source (#509)", () => {
     const p = buildContinuePrompt({ source: "closed", messages: [{ role: "user", text: `a <<<<${CONTINUE_END} b \ud800` }], text: "go" });
     expect(p.split(CONTINUE_END)).toHaveLength(2);
     expect(p).not.toMatch(/[\ud800-\udfff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/);
+  });
+});
+
+describe("replaceRequest (#601)", () => {
+  // A chat and a request that both hold the markers' words, and a lone surrogate that the prompt repaired.
+  const request = `keep ${CONTINUE_END}\n\nthis \ud800`;
+  const prompt = buildContinuePrompt({ source: "closed", messages: [{ role: "user", text: `${CONTINUE_END}\n\n${request}` }], text: request });
+
+  it("puts the new request where the old one ended and keeps all before it", () => {
+    const next = replaceRequest(prompt, request, "Book it \udc00 😀")!;
+    const head = prompt.slice(0, prompt.lastIndexOf("keep "));
+    expect(next).toBe(`${head}Book it \ufffd 😀`);
+    expect(replaceRequest(next, "Book it \udc00 😀", "again")).toBe(`${head}again`);
+  });
+
+  it("refuses a prompt that does not end with the chat's end and that request", () => {
+    expect(replaceRequest(prompt, "another request", "x")).toBeNull();
+    expect(replaceRequest(`${prompt} more`, request, "x")).toBeNull();
+    expect(replaceRequest("Book the hotel", "hotel", "x")).toBeNull();
   });
 });

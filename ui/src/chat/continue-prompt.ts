@@ -62,6 +62,17 @@ export function buildContinuePrompt(input: { source: ContinueSource; messages: r
 }
 
 /**
+ * `prompt` (built here) with its request `old` replaced by `next`; everything before it stays as it was. The request is
+ * found only by its place at the very end: the chat or the request may hold the markers' words. Null when the prompt
+ * does not end that way.
+ */
+export function replaceRequest(prompt: string, old: string, next: string): string | null {
+  const was = wellFormed(old);
+  if (!prompt.endsWith(`${CONTINUE_END}\n\n${was}`)) return null;
+  return `${prompt.slice(0, prompt.length - was.length)}${wellFormed(next)}`;
+}
+
+/**
  * The prompt, and exactly the messages in it (oldest first, in the form that was sent: trimmed, defanged, and the cut text with its "… " prefix
  * for a newest message that alone was too big), so the new task shows what chela was given. `sent` is the single source: the prompt body and
  * `omitted` are both derived from it, so they cannot drift.

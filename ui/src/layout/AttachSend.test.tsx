@@ -519,9 +519,55 @@ describe("the app", () => {
     const socket = run.started(true);
     await user.click(await screen.findByRole("button", { name: "Remove waiting message 1" }));
     expect(invoke).toHaveBeenCalledWith("attach_files", { scope: `task:${ids[0]}`, request: { op: "remove", id: picture.id } });
+    expect(invoke.mock.calls.filter(([, args]) => args?.request?.op === "remove")).toHaveLength(1);
     expect(prompts(socket)).toHaveLength(0);
     run.snapshot([{ task: ids[0], request: run.creates()[0]!.request, phase: "failed" }]);
     expect(document.querySelector("[data-not-sent]")).toBeNull();
+  });
+
+  // #601: the card of a first message frees its stored picture only where chela can never have received it.
+  const releases = () => invoke.mock.calls.flatMap(([command, args]) => command === "attach_files" && args?.request.op === "remove" ? [args] : []);
+  /** A task from Home with a picture, then failed: before its socket opened (never written) or after the write. */
+  async function failedFirst(where: "home" | "task", written: boolean) {
+    const run = app();
+    const user = userEvent.setup();
+    await user.click(plusButton());
+    answer = async () => foundPicture();
+    await user.click(add());
+    await sendFromHome(user, "one");
+    const request = run.creates()[0]!.request;
+    if (written) await waitFor(() => expect(prompts(run.started())).toHaveLength(1));
+    else {
+      act(() => run.management.frame({ type: "result", operation: "create", id: request, disposition: "accepted" }));
+      run.snapshot([{ task: ids[0], request, phase: "starting" }]);
+    }
+    run.snapshot(where === "home" ? [] : [{ task: ids[0], request, phase: "failed" }]);
+    await user.click(plusButton());
+    if (where === "task") await user.click(screen.getByRole("tab", { name: /^Task 1/ }));
+    const card = await waitFor(() => { const el = document.querySelector<HTMLElement>("[data-not-sent]"); expect(el).not.toBeNull(); return el!; });
+    expect(card).toHaveAttribute("data-not-sent", written ? "maybe" : "not-sent");
+    return { user, card };
+  }
+
+  it.each([
+    ["home", "notsent.dismiss_label", false], ["home", "notsent.put", false], ["task", "notsent.dismiss_label", false], ["task", "notsent.put", false],
+    ["home", "notsent.dismiss_label", true], ["home", "notsent.put", true], ["task", "notsent.dismiss_label", true], ["task", "notsent.put", true],
+  ] as const)("%s card, %s, written %s: frees the file only if never written, and once", async (where, action, written) => {
+    const { user, card } = await failedFirst(where, written);
+    expect(releases()).toEqual([]);
+    await user.click(within(card).getByRole("button", { name: en[action] }));
+    expect(document.querySelector("[data-not-sent]")).toBeNull();
+    expect(releases()).toEqual(written ? [] : [{ scope: `task:${ids[0]}`, request: { op: "remove", id: picture.id } }]);
+  });
+
+  it.each(["home", "task"] as const)("frees nothing when \"Put in message box\" on the %s card cannot happen", async (where) => {
+    const { user } = await failedFirst(where, false);
+    if (where === "task") await user.click(plusButton());
+    await user.type(message(), "newer");
+    if (where === "task") await user.click(screen.getByRole("tab", { name: /^Task 1/ }));
+    await user.click(put());
+    expect(document.querySelector("[data-not-sent]")).not.toBeNull();
+    expect(releases()).toEqual([]);
   });
 
   it("promotes Home's staged files with the create and gives the next draft a fresh scope", async () => {

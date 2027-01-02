@@ -102,6 +102,44 @@ it("F1: Create saves the bot, then after the snapshot lists it starts the setup 
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
+// #601: once the held setup prompt is edited, the bubble and the card show what is sent.
+it.each(["sent", "not sent"] as const)("an edited setup message that is %s shows the words that go out", async (how) => {
+  const user = userEvent.setup();
+  const { snapshot, task, sent, accept } = managedBots({ bots: [] });
+  await fillNew(user);
+  await user.click(send());
+  const saved = sent("bots")[0]!;
+  const list = saved.bots as { id: string }[];
+  accept("bots", saved.request);
+  snapshot({ bots: list as never });
+  await waitFor(() => expect(sent("create")).toHaveLength(1));
+  const request = sent("create")[0]!.request;
+  accept("create", request);
+  const row = { task: FIRST, request, phase: "ready" };
+  snapshot({ bots: list as never, tasks: [row] });
+  const socket = task(FIRST);
+  // Held: its events were lost before it could be written.
+  act(() => { socket.onopen?.(); socket.frame({ type: "error", code: "events_lost" }); });
+  act(() => socket.frame({ type: "task_info", folder: "~/Accounts-2026", sandbox: "workspace-write", model: "agent/claude-sonnet-5", provider: "claude_code", skills: null, connectors: null, confined: true }));
+  const queue = await screen.findByRole("region", { name: /^Paused \(1\)/ });
+  await user.click(within(queue).getByRole("button", { name: "Edit waiting message 1" }));
+  const field = within(queue).getByRole("textbox", { name: "Waiting message 1" });
+  await user.clear(field);
+  await user.type(field, "Just say hello");
+  await user.click(within(queue).getByRole("button", { name: en["queue.save"] }));
+  if (how === "sent") {
+    await user.click(within(queue).getByRole("button", { name: en["queue.resume"] }));
+    const prompts = () => socket.sent.filter((line) => line.includes("managed_prompt"));
+    await waitFor(() => expect(prompts()).toHaveLength(1));
+    expect((JSON.parse(prompts()[0]!) as { text: string }).text).toBe("Just say hello");
+    expect(within(screen.getByRole("log")).getByText("Just say hello")).toBeVisible();
+  } else {
+    snapshot({ bots: list as never, tasks: [{ ...row, phase: "failed" }] });
+    const card = await screen.findByRole("region", { name: en["notsent.title"] });
+    expect(card.querySelector("[data-held-text]")).toHaveTextContent(/^Just say hello$/);
+  }
+});
+
 it("F1: a refused save shows the fixed error, keeps the form and never starts a task", async () => {
   const user = userEvent.setup();
   const { management, sent } = managedBots({ bots: [] });

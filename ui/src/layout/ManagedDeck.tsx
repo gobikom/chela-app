@@ -17,6 +17,7 @@ import { newBotId } from "../bots/bot-id";
 import { buildBotSetupPrompt, type BotAnswers } from "../bots/setup-prompt";
 import { useSaveNotesClose } from "../bots/useSaveNotesClose";
 import { buildContinue } from "../chat/continue-prompt";
+import { attachFiles } from "../bridge/attach";
 import { MAX_MANAGED_PROMPT_BYTES } from "../bridge/client";
 import { promptWireBytes } from "../bridge/prompt-limit";
 import { Chat } from "../chat/Chat";
@@ -444,6 +445,18 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     const rest = Object.fromEntries(Object.entries(all).filter(([id]) => id !== task));
     return next === null ? rest : { ...rest, [task]: next };
   });
+  // Taking away the card of a first message frees its stored files only where it was never written. A copy not failed
+  // is the queue's: removing its row frees them there.
+  const dropHeld = (task: string) => {
+    const copy = held[task];
+    if (copy?.failed && !copy.sent) {
+      const inBox = new Set(homeFiles.files.flatMap((file) => (file.gone ? [] : [file.id])));
+      for (const { id, gone } of copy.shown?.files?.list ?? []) {
+        if (id !== undefined && !gone && !inBox.has(id)) void attachFiles(`task:${task}`, { op: "remove", id });
+      }
+    }
+    patchHeld(task, () => null);
+  };
   // The request id of the create Home sent: the new task is the row that carries it, never "the next unseen task".
   const homeRequest = useRef<string | null>(null);
   // The chat a Continue create was sent from (set for the one create in flight), so a late refusal is shown only while that chat is on screen.
@@ -1407,7 +1420,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     } else {
       setHomeFiles(NO_ATTACHMENTS);
     }
-    patchHeld(task, () => null);
+    dropHeld(task);
     setViewing(null);
     show("home");
     setHomeFocus((n) => n + 1);
@@ -1639,7 +1652,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
           firstPromptMessage={held[task.task]?.message ?? null}
           onFirstPromptSent={(message) => patchHeld(task.task, (now) => (now.sent && now.message === message ? now : { ...now, sent: true, message }))}
           onFirstPromptDone={() => patchHeld(task.task, () => null)}
-          onDismissFirstPrompt={() => patchHeld(task.task, () => null)}
+          onDismissFirstPrompt={() => dropHeld(task.task)}
           onClose={() => { flushSync(() => show("tasks")); focusCurrent(); close(task.task); }}
           onVisible={setVisible}
           onReport={onReport}
@@ -1695,7 +1708,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
           onFolder={(folder) => { setPickedFolder(folder); setHomeError(null); }}
           attachments={homeFiles} onAttachments={setHomeFiles} attachMessage={homeMessage} attachmentScope={homeAttachmentScope} previewToken={token}
           full={tasks.length >= 2} connected={connected} busy={busy} creating={inFlight} sending={homeSending} error={homeError}
-          notSent={homeNotices} onPutNotSent={putNoticeInBox} onDismissNotSent={(task) => patchHeld(task, () => null)}
+          notSent={homeNotices} onPutNotSent={putNoticeInBox} onDismissNotSent={dropHeld}
           onSend={sendHome} focusKey={section === "home" ? homeFocus : 0}
           modelOpen={homeModelOpen} onModelOpened={() => setHomeModelOpen(false)} />
       )}

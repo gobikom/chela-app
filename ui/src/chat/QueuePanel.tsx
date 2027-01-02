@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
 import { useOwner, useOwnerStore } from "../bridge/owner";
 import { queueOf, type Discarded, type MessageItem, type ModelItem, type Queue, type QueueState, type Sender } from "../bridge/queue";
-import { firstMessage, safetyLine, same, type Level } from "../bridge/queue-reducer";
+import { editedMessage, firstMessage, safetyLine, same, shownText, type Level } from "../bridge/queue-reducer";
 import { SentFiles } from "../layout/AttachFiles";
 import { modelLabel } from "../layout/model-choice";
 import { Button } from "../ui/Button";
@@ -99,8 +99,8 @@ export function QueuePanel({ composer, fits, compact = false, steerId, canSteer,
   const level = useOwner((s) => s.safety?.level ?? null);
   const name = useLevelName();
   const actions = useSafetyActions();
-  // A task's first message is on its way, not waiting, unless something holds it.
-  const items = all.filter((item) => item.kind !== "message" || !item.first || paused !== null || state.wanted !== null);
+  // A task's first message is on its way, not waiting, unless something holds it; the row being edited stays, with its words.
+  const items = all.filter((item) => item.kind !== "message" || !item.first || paused !== null || state.wanted !== null || item.id === editing);
   // The one line that says what Safety changes on the way.
   const line = safetyLine(state);
   const asked = !!line?.level && state.asked !== null && same(state.asked.level, line.level);
@@ -219,11 +219,13 @@ export function QueuePanel({ composer, fits, compact = false, steerId, canSteer,
     const way = actions && !state.report?.failed && (wanted
       ? (event: MouseEvent<HTMLButtonElement>) => actions.request(wanted, event.currentTarget)
       : line.note === "elsewhere" && line.level ? () => queue.resume() : null);
+    // Going on sends nothing while a row is being edited, so the button that only goes on is off until then.
+    const held = !wanted && editing !== null;
     const more = (
       <>
         {next && <span className="block">{next}</span>}
         {line.note === "elsewhere" && line.level && <span className="block text-xs text-warn">{t("queue.elsewhere_held")}</span>}
-        {way && <span className="mt-1 block"><Button variant="secondary" size="sm" disabled={!open} onClick={way}>{t("safety.change.retry")}</Button></span>}
+        {way && <span className="mt-1 block"><Button variant="secondary" size="sm" disabled={!open || held} onClick={way}>{t("safety.change.retry")}</Button></span>}
       </>
     );
     // Once asked for, the Safety notice says what it waits for: a reply, or a background command.
@@ -252,7 +254,7 @@ export function QueuePanel({ composer, fits, compact = false, steerId, canSteer,
               </div>
               {paused && (
                 <span className="flex gap-2">
-                  <Button size="sm" disabled={!open} onClick={() => { focusNext.current = "composer"; queue.resume(); }}>{t("queue.resume")}</Button>
+                  <Button size="sm" disabled={!open || editing !== null} onClick={() => { focusNext.current = "composer"; queue.resume(); }}>{t("queue.resume")}</Button>
                   <Button variant="secondary" size="sm" onClick={askClear}>{t("queue.clear")}</Button>
                 </span>
               )}
@@ -271,7 +273,7 @@ export function QueuePanel({ composer, fits, compact = false, steerId, canSteer,
                         : (
                           <>
                             <div className="min-w-0 flex-1 py-1.5">
-                              <p className="m-0 line-clamp-2 whitespace-pre-wrap text-13 [overflow-wrap:anywhere]">{item.text}</p>
+                              <p className="m-0 line-clamp-2 whitespace-pre-wrap text-13 [overflow-wrap:anywhere]">{shownText(item)}</p>
                               {item.files.length > 0 && <SentFiles files={item.files} />}
                               {pending && <p className="m-0 mt-1 text-xs text-muted">{t("queue.steerPending")}</p>}
                               {item.uncertainSteer && <p className="m-0 mt-1 text-xs text-warn">{t("queue.steerMaybe")}</p>}
@@ -285,9 +287,11 @@ export function QueuePanel({ composer, fits, compact = false, steerId, canSteer,
                                     {t("queue.steer")}
                                   </Button>
                                 )}
-                                <IconButton data-action="edit" aria-label={t("queue.edit", { number: at })} title={t("queue.edit", { number: at })} onClick={() => queue.edit(item.id)}>
-                                  <Icon name="edit" size={14} />
-                                </IconButton>
+                                {editedMessage(item, shownText(item)) && (
+                                  <IconButton data-action="edit" aria-label={t("queue.edit", { number: at })} title={t("queue.edit", { number: at })} onClick={() => queue.edit(item.id)}>
+                                    <Icon name="edit" size={14} />
+                                  </IconButton>
+                                )}
                                 <IconButton data-action="remove" aria-label={t("queue.remove", { number: at })} title={t("queue.remove", { number: at })} onClick={() => remove(item.id)}>
                                   <Icon name="x" size={14} />
                                 </IconButton>
@@ -331,7 +335,7 @@ function ClearAllDialog({ count, opener, onKeep, onClear }: { count: number; ope
 /** One waiting message being changed. Enter saves and Shift+Enter is a new line, as in the message box; Esc keeps the old words. */
 function Editor({ item, number, onSave, onCancel }: { item: MessageItem; number: number; onSave: (text: string) => void; onCancel: () => void }) {
   const { t } = useTranslation();
-  const [text, setText] = useState(item.text);
+  const [text, setText] = useState(() => shownText(item));
   const field = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     const box = field.current;
