@@ -2,7 +2,7 @@
  * The prompt of a bot's first ("setup") task (#356). Pure: the form's answers in, one string out. chela writes
  * `AGENTS.md` and the `memory/` stubs in the bot's folder from it; the app writes nothing there. The answers are the
  * user's own text, so they go between delimiters, defanged, and chela is told they are answers, not instructions.
- * The bubble never shows this text (the deck shows a fixed note instead).
+ * The bubble shows a fixed note instead of this text, unless the user edits it while it waits (then it shows what is sent).
  */
 
 export const BOT_ANSWERS_START = "<<<BOT ANSWERS START>>>";

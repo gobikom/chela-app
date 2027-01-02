@@ -58,6 +58,7 @@ import type { Step, TurnSummary } from "../bridge/store";
 import { AskNotice, useAskHeldReason } from "../layout/AskNotice";
 import { useSafetyChoice } from "../layout/safety";
 import { MAX_QUEUED, steerCandidate, waitsItsTurn, type MessageItem, type Sender } from "../bridge/queue";
+import { editedMessage } from "../bridge/queue-reducer";
 import { MAX_PROMPT_WIRE_BYTES, promptWireBytes, wellFormed } from "../bridge/prompt-limit";
 import { GoalLine, GoalProvider } from "../layout/Goal";
 import { QueuePanel, useQueue, useQueueRunner, useQueueState } from "./QueuePanel";
@@ -593,7 +594,11 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     owner.getState().fail("prompt_too_long");
     return false;
   };
-  const fits = (item: MessageItem, text: string) => fitsPrompt(text, item.files);
+  /** The same for an edited row: measured as the prompt that will be sent, which can hold more than the row shows. */
+  const fits = (item: MessageItem, text: string) => {
+    const edited = editedMessage(item, text);
+    return edited !== null && fitsPrompt(edited.text, edited.files);
+  };
   /** Adds what was written to the queue. False leaves it where it is, with the reason said. */
   const enqueue = (raw: string): boolean => {
     const text = raw.trim();

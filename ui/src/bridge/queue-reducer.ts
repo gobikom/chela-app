@@ -12,11 +12,15 @@ import type { SafetyFailure, SafetyLevel, SandboxPreset } from "../protocol";
 import type { PromptDisplay } from "./store";
 import type { AttachedFile } from "./attach";
 import { composeWithFiles } from "../chat/files-prompt";
+import { buildContinue, CONTINUE_PROMPT_BYTES, replaceRequest } from "../chat/continue-prompt";
+import { promptWireBytes } from "./prompt-limit";
 
 export type Level = SafetyLevel;
 /** `first`: the message Home started the task with, with what its bubble shows. */
 /** `bounced`: the bridge gave it back once already, so it does not go again by itself. */
-export type MessageItem = { kind: "message"; id: string; readonly promptId: string; text: string; files: readonly AttachedFile[]; limit: Level | null; base: Level | null; first?: { display?: PromptDisplay }; bounced?: true; uncertainSteer?: string };
+/** A first message as it was before its earlier chat was first trimmed: every later save starts here. Memory only. */
+type Untrimmed = { prompt: string; request: string; earlier: NonNullable<PromptDisplay["earlier"]> };
+export type MessageItem = { kind: "message"; id: string; readonly promptId: string; text: string; files: readonly AttachedFile[]; limit: Level | null; base: Level | null; first?: { display?: PromptDisplay; untrimmed?: Untrimmed }; bounced?: true; uncertainSteer?: string };
 export type ModelItem = { kind: "model"; id: string; model: string; failed?: true };
 export type QueueItem = MessageItem | ModelItem;
 export type PauseReason = "stopped" | "failed" | "unsent" | "ended" | "lost" | "closing" | "change";
@@ -112,6 +116,37 @@ export function strictest(a: Level | null, b: Level): Level {
 }
 
 export const isMessage = (item: QueueItem): item is MessageItem => item.kind === "message";
+/** What a waiting row shows and edits: of a prompt sent with an earlier chat, only the request. */
+export const shownText = (item: MessageItem): string => (item.first?.display?.earlier ? item.first.display.text : item.text);
+/** The message as it will be once the words of its row are saved as `text`; null where that cannot be done safely. */
+export function editedMessage(item: MessageItem, text: string): MessageItem | null {
+  const display = item.first?.display;
+  if (!display) return { ...item, text };
+  if (display.files) {
+    const files = { ...display.files, typed: text, list: item.files };
+    return { ...item, text, first: { display: { ...display, text: composeWithFiles(text, item.files), files } } };
+  }
+  if (display.earlier) {
+    const whole = item.first?.untrimmed ?? { prompt: item.text, request: display.text, earlier: display.earlier };
+    let prompt = replaceRequest(whole.prompt, whole.request, text);
+    if (prompt === null) return null;
+    let { earlier } = whole;
+    let untrimmed: Untrimmed | undefined;
+    // No room beside the chat: built again, so that its oldest messages give way to the longer request.
+    if (display.note && promptWireBytes(prompt) > CONTINUE_PROMPT_BYTES) {
+      const built = buildContinue({ source: display.note, messages: earlier.messages, text });
+      // Where none of the chat would be left it stays too long, and is refused rather than sent without it.
+      if (built.sent.length > 0 || earlier.messages.length === 0) {
+        prompt = built.prompt;
+        earlier = { messages: built.sent, omitted: built.omitted || earlier.omitted };
+        untrimmed = whole;
+      }
+    }
+    return { ...item, text: prompt, first: { display: { ...display, text, earlier }, ...(untrimmed && { untrimmed }) } };
+  }
+  // The bubble stood for the prompt (a bot's setup): once the words change, it shows what is sent.
+  return text === item.text.trim() ? item : { ...item, text, first: { display: { ...display, text } } };
+}
 export const firstMessage = (s: State): MessageItem | undefined => s.items.find(isMessage);
 /** What chela runs at, as last reported: asking that is wanted and not in effect does not count. */
 export function inForce(s: State): Level | null {
@@ -349,13 +384,8 @@ function apply(s: State, e: Event): State {
       return s.wanted && now && !satisfies(s.wanted, now) ? cancel(none) : { ...none, elsewhere: false };
     }
     case "edit": return e.id !== null && s.steer?.rowId === e.id ? s : { ...s, editing: e.id };
-    case "save": return s.steer?.rowId === e.id ? s : { ...s, editing: null, items: s.items.map((item) => {
-      if (item.id !== e.id || !isMessage(item)) return item;
-      const display = item.first?.display;
-      if (!display?.files) return { ...item, text: e.text };
-      const files = { ...display.files, typed: e.text, list: item.files };
-      return { ...item, text: e.text, first: { display: { ...display, text: composeWithFiles(e.text, item.files), files } } };
-    }) };
+    case "save": return s.steer?.rowId === e.id ? s : { ...s, editing: null,
+      items: s.items.map((item) => (item.id === e.id && isMessage(item) ? editedMessage(item, e.text) ?? item : item)) };
     // The first reason stands, except that a chela that has ended is what matters from then on.
     case "pause": return s.paused !== null && e.reason !== "ended" ? s : { ...s, paused: e.reason };
     case "asked": {

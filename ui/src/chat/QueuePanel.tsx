@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
 import { useOwner, useOwnerStore } from "../bridge/owner";
 import { queueOf, type Discarded, type MessageItem, type ModelItem, type Queue, type QueueState, type Sender } from "../bridge/queue";
-import { firstMessage, safetyLine, same, type Level } from "../bridge/queue-reducer";
+import { editedMessage, firstMessage, safetyLine, same, shownText, type Level } from "../bridge/queue-reducer";
 import { SentFiles } from "../layout/AttachFiles";
 import { modelLabel } from "../layout/model-choice";
 import { Button } from "../ui/Button";
@@ -99,8 +99,8 @@ export function QueuePanel({ composer, fits, compact = false, steerId, canSteer,
   const level = useOwner((s) => s.safety?.level ?? null);
   const name = useLevelName();
   const actions = useSafetyActions();
-  // A task's first message is on its way, not waiting, unless something holds it.
-  const items = all.filter((item) => item.kind !== "message" || !item.first || paused !== null || state.wanted !== null);
+  // A task's first message is on its way, not waiting, unless something holds it; the row being edited stays, with its words.
+  const items = all.filter((item) => item.kind !== "message" || !item.first || paused !== null || state.wanted !== null || item.id === editing);
   // The one line that says what Safety changes on the way.
   const line = safetyLine(state);
   const asked = !!line?.level && state.asked !== null && same(state.asked.level, line.level);
@@ -189,7 +189,7 @@ export function QueuePanel({ composer, fits, compact = false, steerId, canSteer,
 
   const change = (row: string, words: string, ahead: boolean, note: { failed: boolean; before?: boolean; more?: ReactNode; cancels?: string; disabled: boolean }, kind: "safety" | ModelItem["kind"]) => (
     <li key={row} data-row={row} data-change={kind}
-      className={`flex items-center gap-2 bg-ctl px-3 py-1 text-text2 ${kind === "safety" && !ahead ? "sticky bottom-0" : ""}`}>
+      className={`flex items-center gap-2 bg-ctl px-3 py-1 text-text2 ${kind === "safety" && !ahead && editing === null ? "sticky bottom-0" : ""}`}>
       <span aria-hidden="true" className="grid w-4 shrink-0 place-items-center"><Icon name="settings" size={14} /></span>
       <p className="m-0 min-w-0 flex-1 py-1.5 text-13 [overflow-wrap:anywhere]">
         {words}
@@ -219,11 +219,13 @@ export function QueuePanel({ composer, fits, compact = false, steerId, canSteer,
     const way = actions && !state.report?.failed && (wanted
       ? (event: MouseEvent<HTMLButtonElement>) => actions.request(wanted, event.currentTarget)
       : line.note === "elsewhere" && line.level ? () => queue.resume() : null);
+    // Going on sends nothing while a row is being edited, so the button that only goes on is off until then.
+    const held = !wanted && editing !== null;
     const more = (
       <>
         {next && <span className="block">{next}</span>}
         {line.note === "elsewhere" && line.level && <span className="block text-xs text-warn">{t("queue.elsewhere_held")}</span>}
-        {way && <span className="mt-1 block"><Button variant="secondary" size="sm" disabled={!open} onClick={way}>{t("safety.change.retry")}</Button></span>}
+        {way && <span className="mt-1 block"><Button variant="secondary" size="sm" disabled={!open || held} onClick={way}>{t("safety.change.retry")}</Button></span>}
       </>
     );
     // Once asked for, the Safety notice says what it waits for: a reply, or a background command.
@@ -252,13 +254,15 @@ export function QueuePanel({ composer, fits, compact = false, steerId, canSteer,
               </div>
               {paused && (
                 <span className="flex gap-2">
-                  <Button size="sm" disabled={!open} onClick={() => { focusNext.current = "composer"; queue.resume(); }}>{t("queue.resume")}</Button>
+                  <Button size="sm" disabled={!open || editing !== null} aria-describedby={editing !== null ? `${composer}-queue-editing` : undefined} onClick={() => { focusNext.current = "composer"; queue.resume(); }}>{t("queue.resume")}</Button>
                   <Button variant="secondary" size="sm" onClick={askClear}>{t("queue.clear")}</Button>
                 </span>
               )}
             </div>
-            {line?.ahead && <ul className="m-0 list-none border-b border-row-line p-0">{safety()}</ul>}
-            <ol className={`m-0 list-none divide-y divide-row-line overflow-y-auto p-0 ${compact ? "max-h-20" : "max-h-[min(13rem,24vh)] [@media(max-height:700px)]:max-h-20"}`}>
+            {/* While a row is edited a change row scrolls with the list: the editor needs the room more than it does. */}
+            {line?.ahead && editing === null && <ul className="m-0 list-none border-b border-row-line p-0">{safety()}</ul>}
+            <ol className={`m-0 list-none divide-y divide-row-line overflow-y-auto p-0 ${editing !== null ? "max-h-52 [@media(max-height:700px)]:max-h-36" : compact ? "max-h-20" : "max-h-[min(13rem,24vh)] [@media(max-height:700px)]:max-h-20"}`}>
+              {line?.ahead && editing !== null && safety()}
               {items.map((item) => {
                 if (item.kind === "message") {
                   const at = ++number;
@@ -267,11 +271,11 @@ export function QueuePanel({ composer, fits, compact = false, steerId, canSteer,
                     <li key={item.id} data-row={item.id} className="flex items-start gap-2 px-3 py-1">
                       <span aria-hidden="true" className="w-4 shrink-0 py-1.5 text-xs text-muted">{at}</span>
                       {!pending && editing === item.id
-                        ? <Editor item={item} number={at} onSave={(text) => finish(item.id, text)} onCancel={() => finish(item.id)} />
+                        ? <Editor item={item} number={at} hintId={`${composer}-queue-editing`} onSave={(text) => finish(item.id, text)} onCancel={() => finish(item.id)} />
                         : (
                           <>
                             <div className="min-w-0 flex-1 py-1.5">
-                              <p className="m-0 line-clamp-2 whitespace-pre-wrap text-13 [overflow-wrap:anywhere]">{item.text}</p>
+                              <p className="m-0 line-clamp-2 whitespace-pre-wrap text-13 [overflow-wrap:anywhere]">{shownText(item)}</p>
                               {item.files.length > 0 && <SentFiles files={item.files} />}
                               {pending && <p className="m-0 mt-1 text-xs text-muted">{t("queue.steerPending")}</p>}
                               {item.uncertainSteer && <p className="m-0 mt-1 text-xs text-warn">{t("queue.steerMaybe")}</p>}
@@ -285,9 +289,11 @@ export function QueuePanel({ composer, fits, compact = false, steerId, canSteer,
                                     {t("queue.steer")}
                                   </Button>
                                 )}
-                                <IconButton data-action="edit" aria-label={t("queue.edit", { number: at })} title={t("queue.edit", { number: at })} onClick={() => queue.edit(item.id)}>
-                                  <Icon name="edit" size={14} />
-                                </IconButton>
+                                {editedMessage(item, shownText(item)) && (
+                                  <IconButton data-action="edit" aria-label={t("queue.edit", { number: at })} title={t("queue.edit", { number: at })} onClick={() => queue.edit(item.id)}>
+                                    <Icon name="edit" size={14} />
+                                  </IconButton>
+                                )}
                                 <IconButton data-action="remove" aria-label={t("queue.remove", { number: at })} title={t("queue.remove", { number: at })} onClick={() => remove(item.id)}>
                                   <Icon name="x" size={14} />
                                 </IconButton>
@@ -329,14 +335,17 @@ function ClearAllDialog({ count, opener, onKeep, onClear }: { count: number; ope
 }
 
 /** One waiting message being changed. Enter saves and Shift+Enter is a new line, as in the message box; Esc keeps the old words. */
-function Editor({ item, number, onSave, onCancel }: { item: MessageItem; number: number; onSave: (text: string) => void; onCancel: () => void }) {
+function Editor({ item, number, hintId, onSave, onCancel }: { item: MessageItem; number: number; hintId: string; onSave: (text: string) => void; onCancel: () => void }) {
   const { t } = useTranslation();
-  const [text, setText] = useState(item.text);
+  const [text, setText] = useState(() => shownText(item));
+  const actions = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     const box = field.current;
     box?.focus();
     box?.setSelectionRange(box.value.length, box.value.length);
+    // Focus brings only the field into view; Save, Cancel and the line beside them come with it.
+    actions.current?.scrollIntoView?.({ block: "nearest" });
   }, []);
   const fine = text.trim() !== "" || item.files.some((file) => file.id !== undefined);
   const keys = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -348,12 +357,13 @@ function Editor({ item, number, onSave, onCancel }: { item: MessageItem; number:
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-1.5 py-1">
       <FieldArea ref={field} size="sm" rows={2} value={text} aria-label={t("queue.edit_label", { number })} onChange={(event) => setText(event.target.value)} onKeyDown={keys} />
-      {item.files.length > 0 && <SentFiles files={item.files} />}
-      <div className="flex flex-wrap items-center gap-2">
+      <div ref={actions} className="flex scroll-my-1 flex-wrap items-center gap-2">
         <Button size="sm" disabled={!fine} onClick={() => onSave(text.trim())}>{t("queue.save")}</Button>
         <Button variant="secondary" size="sm" onClick={onCancel}>{t("queue.cancel")}</Button>
-        <span className="min-w-0 text-xs text-muted">{t("queue.editing", { number })}</span>
+        <span id={hintId} className="min-w-0 text-xs text-muted">{t("queue.editing", { number })}</span>
       </div>
+      {/* Last: many files must not push Save and Cancel out of the list. */}
+      {item.files.length > 0 && <SentFiles files={item.files} />}
     </div>
   );
 }

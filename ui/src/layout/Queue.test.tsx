@@ -492,6 +492,21 @@ async function safetyWorld(level: { sandbox: string; ask: boolean } = EDIT) {
   return { world, u, safety, sent, pick, removeFirst, chip };
 }
 
+// #601: "Try again" on another window's line only goes on, and nothing goes while a row is edited.
+it("turns the other window's Try again off while a waiting message is edited", async () => {
+  const { world, u, safety } = await safetyWorld();
+  await u.type(world.box(), "second{Enter}");
+  const all = { sandbox: "allow-all", ask: false };
+  safety(EDIT, { pending: all, heard: 999 });
+  safety(all, { heard: 999 });
+  const retry = () => world.panel().getByRole("button", { name: en["safety.change.retry"] });
+  expect(retry()).toBeEnabled();
+  await u.click(world.panel().getByRole("button", { name: "Edit waiting message 1" }));
+  expect(retry()).toBeDisabled();
+  await u.click(world.panel().getByRole("button", { name: en["queue.cancel"] }));
+  expect(retry()).toBeEnabled();
+});
+
 it("with the last message removed, a newer pick replaces the one left", async () => {
   const { world, u, safety, sent, pick, removeFirst } = await safetyWorld();
   await u.type(world.box(), "second{Enter}");

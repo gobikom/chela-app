@@ -153,3 +153,47 @@ it.each([
   expect(line).toHaveTextContent(i18n.t(key));
   expect(line.classList.contains("sr-only")).toBe(!seen);
 });
+
+// #601: a first message shows only while held; un-pausing must not take the row, and the words, from under the editor.
+it.each(["resume", "safety retry"] as const)("keeps the first message's editor and its words through a %s", async (how) => {
+  await i18n.changeLanguage("en");
+  const store = createTaskStore();
+  store.getState().setConnection("open");
+  const queue = queueOf(store);
+  queue.addFirst("first of the task", undefined, null);
+  queue.store.setState(how === "resume" ? { paused: "stopped" } : { wanted: { sandbox: "read-only", ask: false } });
+  render(<TaskOwner store={store}><QueuePanel composer="composer" fits={() => true} /></TaskOwner>);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Edit waiting message 1" }));
+  await user.type(screen.getByRole("textbox", { name: "Waiting message 1" }), ", with more");
+  // The Resume button is off while a row is edited; what else lets the line go on leaves the editor where it is.
+  if (how === "resume") expect(screen.getByRole("button", { name: en["queue.resume"] })).toBeDisabled();
+  act(() => (how === "resume" ? queue.resume() : queue.store.setState({ wanted: null })));
+  expect(screen.getByRole("textbox", { name: "Waiting message 1" })).toHaveValue("first of the task, with more");
+  await user.click(screen.getByRole("button", { name: en["queue.save"] }));
+  expect(queue.store.getState().items[0]).toMatchObject({ text: "first of the task, with more" });
+  expect(screen.queryByRole("listitem")).toBeNull();
+});
+
+it.each(["save", "cancel", "remove"] as const)("turns Resume off while a row is edited, and on again after %s", async (how) => {
+  await i18n.changeLanguage("en");
+  const store = createTaskStore();
+  store.getState().setConnection("open");
+  const queue = queueOf(store);
+  queue.add("first waiting message", []);
+  queue.add("second waiting message", []);
+  queue.pause("stopped");
+  render(<TaskOwner store={store}><QueuePanel composer="composer" fits={() => true} /></TaskOwner>);
+  const resume = () => screen.getByRole("button", { name: en["queue.resume"] });
+  const user = userEvent.setup();
+  expect(resume()).toBeEnabled();
+  await user.click(screen.getByRole("button", { name: "Edit waiting message 1" }));
+  expect(resume()).toBeDisabled();
+  // And says why, by the editor's own line.
+  expect(resume()).toHaveAccessibleDescription(/Sending waits until you finish/);
+  expect(screen.getByRole("button", { name: en["queue.clear"] })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Remove waiting message 2" })).toBeEnabled();
+  if (how === "remove") act(() => { queue.remove(queue.store.getState().items[0]!.id); });
+  else await user.click(screen.getByRole("button", { name: en[how === "save" ? "queue.save" : "queue.cancel"] }));
+  expect(resume()).toBeEnabled();
+});

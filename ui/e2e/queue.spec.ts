@@ -270,5 +270,113 @@ for (const [lang, words] of [["en", en], ["th", th], ["ja", ja], ["zh-Hans", zh]
     await inSight();
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/stacked-paused-960x640-${lang}.png` });
     await expectAxeClean(page, "stacked banners, paused");
+    // #601: with a row open for editing as well, its buttons and the message box stay on the screen.
+    await page.locator('[data-queue] [data-action="edit"]').first().click();
+    for (const name of [words["queue.save"], words["queue.cancel"]]) await expect(page.locator("[data-queue] li").getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(composer).toBeInViewport({ ratio: 1 });
+    for (const button of await page.locator("[data-composer] button:visible").all()) await expect(button).toBeInViewport({ ratio: 1 });
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/stacked-editing-960x640-${lang}.png` });
+    await expectAxeClean(page, "stacked banners, editing");
   });
 }
+
+// #601: the open editor is seen whole at the smallest window, and with it the line that says why nothing is sent.
+for (const [lang, words] of [["en", en], ["th", th]] as const) {
+  // A stricter level waits above the list, a looser one keeps its row at the bottom of it.
+  for (const level of ["read-only", "allow-all"] as const) test(`editing a waiting message shows all of the editor on a 960x640 window: ${lang} ${level}`, async ({ page }) => {
+    await page.setViewportSize({ width: 960, height: 640 });
+    await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+    const bridge = await installFakeBridge(page, { ask: { available: true, language: lang, openTask: true } });
+    const shot = async (name: string) => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}-960x640-${lang}-${level}.png` }); };
+    await page.goto(MANAGED_ROUTE);
+    const composer = page.getByRole("textbox", { name: words["chat.input_label"] });
+    const queue = page.locator("[data-queue]");
+    const list = queue.locator("ol");
+    await expect(page.locator("[data-folder-bar]")).toContainText(words["safety.short.workspace-write"]);
+    bridge.push({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: null, heard: null });
+    bridge.holdTurn = true;
+    await composer.fill("go");
+    await composer.press("Enter");
+    await expect(page.getByRole("button", { name: words["chat.interrupt"] })).toBeVisible();
+    for (let i = 0; i < 6; i++) {
+      await composer.fill(`${TEXTS[lang][i % 4]} ${i + 1}`);
+      await composer.press("Enter");
+      await expect(composer).toHaveValue("");
+    }
+    await page.locator('[data-chip="safety"]').click();
+    await page.locator(`[data-level="${level}"]`).press("Enter");
+    if (level === "allow-all") await page.locator("[data-allow-all-confirm]").click();
+    await expect(queue.locator('[data-change="safety"]')).toBeVisible();
+    await page.getByRole("button", { name: words["chat.interrupt"] }).click();
+    await expect.poll(() => bridge.sent.some((c) => c.type === "interrupt")).toBe(true);
+    bridge.holdTurn = false;
+    bridge.push({ type: "turn_ended", stop_reason: "interrupted" });
+    await expect(queue).toHaveAttribute("data-queue", "paused");
+    bridge.push({ type: "error", code: "server_error" });
+    // A draft of a few lines waits in the message box too.
+    await composer.fill(TEXTS[lang].slice(0, 3).join("\n"));
+    const closed = (await list.boundingBox())!.height;
+
+    await queue.locator('[data-action="edit"]').nth(4).press("Enter");
+    const field = queue.getByRole("textbox");
+    await expect(field).toBeFocused();
+    const hint = queue.getByText(words["queue.editing"].replace("{{number}}", "5"));
+    const whole = async () => {
+      for (const part of [field, hint, queue.getByRole("button", { name: words["queue.save"], exact: true }), queue.getByRole("button", { name: words["queue.cancel"], exact: true })]) {
+        await expect(part).toBeInViewport({ ratio: 1 });
+        const [inner, outer] = [(await part.boundingBox())!, (await list.boundingBox())!];
+        expect(inner.y).toBeGreaterThanOrEqual(outer.y);
+        expect(inner.y + inner.height).toBeLessThanOrEqual(outer.y + outer.height);
+        // Nothing lies over it.
+        await part.click({ trial: true });
+      }
+      await expect(composer).toBeInViewport({ ratio: 1 });
+      for (const button of await page.locator("[data-composer] button:visible").all()) await expect(button).toBeInViewport({ ratio: 1 });
+      expect((await page.getByRole("log").boundingBox())!.height).toBeGreaterThanOrEqual(64);
+    };
+    await shot("editing");
+    await whole();
+    await field.fill(Array.from({ length: 12 }, () => TEXTS[lang].join(" ")).join("\n"));
+    await shot("editing-long");
+    await whole();
+    await expectAxeClean(page, "editing on a small window");
+    await queue.getByRole("button", { name: words["queue.cancel"], exact: true }).click();
+    await expect.poll(async () => (await list.boundingBox())!.height).toBe(closed);
+  });
+}
+
+// Files go under Save and Cancel, so a message with many of them is edited the same way.
+test("editing a waiting message with ten files shows Save and Cancel on a 960x640 window", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  await page.addInitScript(() => {
+    const files = Array.from({ length: 10 }, (_, i) => ({ name: `reports/invoice ${i + 1}.pdf`, nameOnly: true, size: 3000 }));
+    (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
+      invoke: async (command: string) => {
+        if (command !== "attach_files") throw "unavailable";
+        return { files, pending: [], pictures: 0, outside: 0, unusable: 0, over: 0, existing: 0, unreadable: 0, refused: 0, discardedPastes: 0, error: null };
+      },
+    };
+  });
+  const bridge = await installFakeBridge(page, { ask: { available: true, language: "en", openTask: true } });
+  await page.goto(MANAGED_ROUTE);
+  const composer = page.getByRole("textbox", { name: en["chat.input_label"] });
+  const queue = page.locator("[data-queue]");
+  bridge.holdTurn = true;
+  await composer.fill("go");
+  await composer.press("Enter");
+  await expect(page.getByRole("button", { name: en["chat.interrupt"] })).toBeVisible();
+  await page.locator("[data-composer]").getByRole("button", { name: en["attach.add"] }).click();
+  await expect(page.getByRole("list", { name: en["attach.list"] }).getByRole("listitem")).toHaveCount(10);
+  await composer.fill("sum these");
+  await composer.press("Enter");
+  await queue.locator('[data-action="edit"]').press("Enter");
+  const list = queue.locator("ol");
+  for (const part of [queue.getByRole("textbox"), queue.getByText(en["queue.editing"].replace("{{number}}", "1")), queue.getByRole("button", { name: en["queue.save"], exact: true }), queue.getByRole("button", { name: en["queue.cancel"], exact: true })]) {
+    await expect(part).toBeInViewport({ ratio: 1 });
+    const [inner, outer] = [(await part.boundingBox())!, (await list.boundingBox())!];
+    expect(inner.y).toBeGreaterThanOrEqual(outer.y);
+    expect(inner.y + inner.height).toBeLessThanOrEqual(outer.y + outer.height);
+  }
+  await expect(composer).toBeInViewport({ ratio: 1 });
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/editing-files-960x640.png` });
+});

@@ -4,7 +4,9 @@
  * what each message may run at from what the person did and what the page had been told.
  */
 import { describe, expect, it } from "vitest";
-import { initial, nextStep, safetyLine, reduce, steerable, type Event, type Level, type State } from "./queue-reducer";
+import { buildContinue, CONTINUE_OMITTED, CONTINUE_PROMPT_BYTES } from "../chat/continue-prompt";
+import { promptWireBytes } from "./prompt-limit";
+import { editedMessage, initial, nextStep, safetyLine, reduce, shownText, steerable, type Event, type Level, type MessageItem, type State } from "./queue-reducer";
 
 const RO: Level = { sandbox: "read-only", ask: false };
 const WW: Level = { sandbox: "workspace-write", ask: false };
@@ -599,5 +601,107 @@ describe("Send now from the waiting list", () => {
     expect(returned.items.map((item) => item.id)).toEqual(["m2", "m1", "m3"]);
     const uncertain = reduce(pending, { type: "settle_steer", request: "r1", outcome: "uncertain" });
     expect(uncertain.items.map((item) => item.id)).toEqual(["m1", "m2", "m3"]);
+  });
+});
+
+describe("saving a first message whose bubble is not its prompt (#601)", () => {
+  const { prompt, sent, omitted } = buildContinue({ source: "closed", messages: [{ role: "user", text: "the code word is teal" }], text: "Book the hotel" });
+  const display = { text: "Book the hotel", note: "closed" as const, earlier: { messages: sent, omitted }, titleSource: "automatic" as const };
+  const saved = (text: string, shown: Extract<Event, { type: "add" }>["first"], words: string): MessageItem =>
+    [{ type: "add" as const, id: "q1", promptId: "p1", text, files: [], first: shown }, { type: "save" as const, id: "q1", text: words }]
+      .reduce(reduce, initial).items[0] as MessageItem;
+
+  it("replaces only the request of a continued chat, in the prompt and in what is shown", () => {
+    const item = saved(prompt, { display, level: null }, "Book a train");
+    expect(item.text).toBe(prompt.replace(/Book the hotel$/, "Book a train"));
+    expect(item.first!.display).toEqual({ ...display, text: "Book a train" });
+    expect(shownText(item)).toBe("Book a train");
+  });
+
+  it("changes nothing where the prompt does not end with the request", () => {
+    const item = saved("something else", { display, level: null }, "Book a train");
+    expect(item.text).toBe("something else");
+    expect(item.first!.display).toEqual(display);
+    expect(editedMessage(item, "x")).toBeNull();
+  });
+
+  it("shows what is sent once a bot's setup prompt is changed, and keeps the short line while it is not", () => {
+    const bubble = { text: "Setting up Nok…", titleSource: "automatic" as const };
+    expect(saved("the setup prompt", { display: bubble, level: null }, "the setup prompt").first!.display).toEqual(bubble);
+    const changed = saved("the setup prompt", { display: bubble, level: null }, "do this instead");
+    expect(changed.text).toBe("do this instead");
+    expect(changed.first!.display).toEqual({ ...bubble, text: "do this instead" });
+  });
+});
+
+describe("a longer request beside an earlier chat that already fills the prompt (#601)", () => {
+  // Enough turns to fill the prompt; a single turn over the limit is sent cut, starting with "… ".
+  const long = Array.from({ length: 100 }, (_, i) => ({ role: "user" as const, text: `turn-${i} ${"x".repeat(1_000)}` }));
+  const full = (messages: { role: "user"; text: string }[]) => {
+    const built = buildContinue({ source: "closed", messages, text: "go" });
+    const earlier = { messages: built.sent, omitted: built.omitted };
+    return { kind: "message", id: "q1", promptId: "p1", text: built.prompt, files: [], limit: null, base: null,
+      first: { display: { text: "go", note: "closed", earlier } } } satisfies MessageItem;
+  };
+  const words = `go ${"y".repeat(2_000)}`;
+
+  it.each([["whole turns", long], ["a cut turn", [{ role: "user" as const, text: "z".repeat(80_000) }]]])("trims %s so the prompt stays within the limit", (_, messages) => {
+    const item = full(messages);
+    expect(promptWireBytes(item.text) + words.length).toBeGreaterThan(CONTINUE_PROMPT_BYTES);
+    const edited = editedMessage(item, words)!;
+    const { earlier, text } = edited.first!.display!;
+    expect(promptWireBytes(edited.text)).toBeLessThanOrEqual(CONTINUE_PROMPT_BYTES);
+    expect(text).toBe(words);
+    expect(edited.text.endsWith(`\n\n${words}`)).toBe(true);
+    expect(edited.text).toContain(CONTINUE_OMITTED);
+    expect(earlier!.omitted).toBe(true);
+    // What is shown as sent is exactly what the prompt holds, in its order.
+    const body = earlier!.messages.map((m) => `User: ${m.text}`).join("\n\n");
+    expect(earlier!.messages.length).toBeGreaterThan(0);
+    expect(edited.text).toContain(`${CONTINUE_OMITTED}\n\n${body}\n<<<IMPORTED CHAT END>>>`);
+    expect(edited.text).not.toContain("… … ");
+  });
+
+  it("leaves a request too big on its own over the limit, for the size check to refuse", () => {
+    const edited = editedMessage(full(long), "y".repeat(CONTINUE_PROMPT_BYTES))!;
+    expect(promptWireBytes(edited.text)).toBeGreaterThan(CONTINUE_PROMPT_BYTES);
+  });
+
+  it.each([["whole turns", long], ["a cut turn", [{ role: "user" as const, text: "z".repeat(80_000) }]]])("gives %s back when the request gets shorter again", (_, messages) => {
+    const item = full(messages);
+    const back = editedMessage(editedMessage(item, words)!, "go")!;
+    expect(back.text).toBe(item.text);
+    expect(back.first!.display!.earlier).toEqual(item.first.display.earlier);
+    expect(back.first).toEqual({ display: item.first.display });
+  });
+
+  it("trims from the whole chat each time, not from what the last edit left", () => {
+    const item = full(long);
+    const longer = `go ${"y".repeat(9_000)}`;
+    const twice = editedMessage(editedMessage(item, longer)!, words)!;
+    const once = editedMessage(item, words)!;
+    expect(twice.text).toBe(once.text);
+    expect(twice.first!.display).toEqual(once.first!.display);
+    expect(editedMessage(twice, "go")!.text).toBe(item.text);
+  });
+
+  it("does not drop the whole chat to make room: the prompt stays too long", () => {
+    const item = full(long);
+    // A request that leaves room for the framing alone.
+    const frame = promptWireBytes(buildContinue({ source: "closed", messages: [], text: "" }).prompt);
+    const request = "y".repeat(CONTINUE_PROMPT_BYTES - frame - CONTINUE_OMITTED.length - 10);
+    const bare = buildContinue({ source: "closed", messages: item.first.display.earlier.messages, text: request });
+    expect(bare.sent).toEqual([]);
+    expect(promptWireBytes(bare.prompt)).toBeLessThanOrEqual(CONTINUE_PROMPT_BYTES);
+    const edited = editedMessage(item, request)!;
+    expect(promptWireBytes(edited.text)).toBeGreaterThan(CONTINUE_PROMPT_BYTES);
+    expect(edited.first!.display!.earlier).toEqual(item.first.display.earlier);
+  });
+
+  it("keeps everything before the request byte for byte where the edit fits", () => {
+    const item = full(long);
+    const edited = editedMessage(item, "no")!;
+    expect(edited.text).toBe(`${item.text.slice(0, -2)}no`);
+    expect(edited.first!.display!.earlier).toBe(item.first.display.earlier);
   });
 });

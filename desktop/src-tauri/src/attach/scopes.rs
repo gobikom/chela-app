@@ -351,7 +351,9 @@ impl Scopes {
 
     pub(super) fn remove(&self, scope: &str, id: &str, cache: &Cache) -> Result<(), &'static str> {
         let state = self.lock();
-        if !state.current.contains_key(scope) {
+        // A stopped task's binding is forgotten while its files live until it closes: the cache
+        // checks that the id is that task's. A draft still needs its binding.
+        if !valid(scope) || (draft(scope) && !state.current.contains_key(scope)) {
             return Err(FAILED);
         }
         cache.remove(scope, id).map_err(|_| FAILED)

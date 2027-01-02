@@ -1,6 +1,8 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
 // "Continue in chela" on an imported chat (#352): the composer, the start path, and what is shown versus what is sent.
 import { composeWithFiles } from "../chat/files-prompt";
+import { buildContinue, CONTINUE_OMITTED, CONTINUE_PROMPT_BYTES } from "../chat/continue-prompt";
+import { promptWireBytes } from "../bridge/prompt-limit";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -259,4 +261,117 @@ it("shows a saved message with files as the typed words and the files, not the l
   expect(bubble).toHaveTextContent("notes/a.txt");
   expect(bubble).toHaveTextContent('b "q".md');
   expect(bubble.textContent).not.toContain("Only the names are here");
+});
+
+// #601: a continued chat's first message that is held shows and edits only the request; the prompt keeps the chat before it.
+/** Send from the imported chat into a task that holds the first message (its events were lost). */
+async function held() {
+  const ctx = await openImported();
+  await ctx.user.type(box(), "Book the hotel{Enter}");
+  act(() => ctx.management.frame({ type: "result", operation: "create", id: requestOf(ctx.management), disposition: "accepted" }));
+  const row = { task: first, request: requestOf(ctx.management), phase: "ready" };
+  ctx.snapshot([row]);
+  const socket = ctx.task(first);
+  act(() => { socket.onopen?.(); socket.frame({ type: "error", code: "events_lost" }); });
+  act(() => socket.frame({ type: "task_info", folder: "~/shop", sandbox: null, model: "gpt-6.2-sol", provider: "chatgpt", skills: null, connectors: null, confined: true }));
+  const queue = await screen.findByRole("region", { name: /^Paused \(1\)/ });
+  const prompts = () => socket.sent.filter((l) => l.includes("managed_prompt")).map((l) => JSON.parse(l) as { text: string; shown?: { text: string } });
+  return { ...ctx, row, queue, prompts };
+}
+async function rewrite(ctx: Awaited<ReturnType<typeof held>>, words: string) {
+  await ctx.user.click(within(ctx.queue).getByRole("button", { name: "Edit waiting message 1" }));
+  const field = within(ctx.queue).getByRole("textbox", { name: "Waiting message 1" });
+  expect(field).toHaveValue("Book the hotel");
+  await ctx.user.clear(field);
+  await ctx.user.type(field, words);
+  return field;
+}
+
+it("shows only the request of a held continued chat, and sends the edited one after the same chat", async () => {
+  const ctx = await held();
+  expect(ctx.queue).toHaveTextContent("Book the hotel");
+  expect(ctx.queue).not.toHaveTextContent("IMPORTED CHAT");
+  expect(ctx.queue).not.toHaveTextContent(SECRET);
+  await rewrite(ctx, "Book a train");
+  await ctx.user.click(within(ctx.queue).getByRole("button", { name: en["queue.save"] }));
+  expect(ctx.queue).toHaveTextContent("Book a train");
+  expect(ctx.queue).not.toHaveTextContent("IMPORTED CHAT");
+  await ctx.user.click(within(ctx.queue).getByRole("button", { name: en["queue.resume"] }));
+  await waitFor(() => expect(ctx.prompts()).toHaveLength(1));
+  const [sent] = ctx.prompts();
+  expect(sent!.text).toContain(`Claude Code: Here is a plan ${SECRET}`);
+  expect(sent!.text.endsWith("<<<IMPORTED CHAT END>>>\n\nBook a train")).toBe(true);
+  expect(sent!.shown!.text).toBe("Book a train");
+  const log = screen.getByRole("log");
+  expect(within(log).getByText("Book a train")).toBeVisible();
+  expect(within(log).queryByText("Book the hotel")).toBeNull();
+});
+
+it("shows the edited request on the card of a task that failed before sending", async () => {
+  const ctx = await held();
+  await rewrite(ctx, "Book a train");
+  await ctx.user.click(within(ctx.queue).getByRole("button", { name: en["queue.save"] }));
+  ctx.snapshot([{ ...ctx.row, phase: "failed" }]);
+  const card = await screen.findByRole("region", { name: en["notsent.title"] });
+  expect(card.querySelector("[data-held-text]")).toHaveTextContent(/^Book a train$/);
+});
+
+it("measures the whole prompt: a request too big even with the whole chat trimmed away keeps the editor open and says so", async () => {
+  const ctx = await held();
+  await ctx.user.click(within(ctx.queue).getByRole("button", { name: "Edit waiting message 1" }));
+  const field = within(ctx.queue).getByRole("textbox", { name: "Waiting message 1" });
+  const long = "x".repeat(64_900); // under the limit alone, over it inside the frame
+  fireEvent.change(field, { target: { value: long } });
+  await ctx.user.click(within(ctx.queue).getByRole("button", { name: en["queue.save"] }));
+  expect(field).toHaveValue(long);
+  expect(screen.getByText(en["error.prompt_too_long"])).toBeVisible();
+});
+
+it("refuses a request that would leave none of the earlier chat, and leaves the message as it was", async () => {
+  const ctx = await held();
+  await ctx.user.click(within(ctx.queue).getByRole("button", { name: "Edit waiting message 1" }));
+  const field = within(ctx.queue).getByRole("textbox", { name: "Waiting message 1" });
+  // Room for the framing alone: a prompt built again would fit, with nothing of the chat in it.
+  const frame = promptWireBytes(buildContinue({ source: "claude-code", messages: [], text: "" }).prompt);
+  const long = "x".repeat(CONTINUE_PROMPT_BYTES - frame - CONTINUE_OMITTED.length - 10);
+  const bare = buildContinue({ source: "claude-code", messages: [{ role: "user", text: "y".repeat(100) }], text: long });
+  expect(bare.sent).toEqual([]);
+  expect(promptWireBytes(bare.prompt)).toBeLessThanOrEqual(CONTINUE_PROMPT_BYTES);
+  fireEvent.change(field, { target: { value: long } });
+  await ctx.user.click(within(ctx.queue).getByRole("button", { name: en["queue.save"] }));
+  expect(field).toHaveValue(long);
+  expect(screen.getByText(en["error.prompt_too_long"])).toBeVisible();
+  await ctx.user.click(within(ctx.queue).getByRole("button", { name: en["queue.cancel"] }));
+  await ctx.user.click(within(ctx.queue).getByRole("button", { name: en["queue.resume"] }));
+  await waitFor(() => expect(ctx.prompts()).toHaveLength(1));
+  expect(ctx.prompts()[0]!.text).toContain(`Claude Code: Here is a plan ${SECRET}`);
+  expect(ctx.prompts()[0]!.text.endsWith("<<<IMPORTED CHAT END>>>\n\nBook the hotel")).toBe(true);
+});
+
+// The Resume button is off while a row is edited; a message chela gave back goes on by itself at the next Safety report.
+it.each([["save", "Book a train"], ["cancel", "Book the hotel"]] as const)("sends nothing while a given-back first message is edited, then one with the words after %s", async (how, words) => {
+  const ctx = await openImported();
+  await ctx.user.type(box(), "Book the hotel{Enter}");
+  act(() => ctx.management.frame({ type: "result", operation: "create", id: requestOf(ctx.management), disposition: "accepted" }));
+  ctx.snapshot([{ task: first, request: requestOf(ctx.management), phase: "ready" }]);
+  const socket = ctx.task(first);
+  const prompts = () => socket.sent.filter((l) => l.includes("managed_prompt")).map((l) => JSON.parse(l) as { id: number; text: string });
+  act(() => socket.onopen?.());
+  await waitFor(() => expect(prompts()).toHaveLength(1));
+  act(() => socket.frame({ type: "managed_prompt_queued", id: prompts()[0]!.id }));
+  act(() => socket.frame({ type: "managed_prompt_state", id: prompts()[0]!.id, state: "over_limit" }));
+  const queue = await screen.findByRole("region", { name: /^Paused \(1\)/ });
+  await ctx.user.click(within(queue).getByRole("button", { name: "Edit waiting message 1" }));
+  const field = within(queue).getByRole("textbox", { name: "Waiting message 1" });
+  await ctx.user.clear(field);
+  await ctx.user.type(field, "Book a train");
+  // Awaited, so that the line has had its turn to send before it is looked at.
+  await act(async () => socket.frame({ type: "safety", changeable: true, level: { sandbox: "read-only", ask: false }, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: null, heard: null }));
+  // No longer paused, and the editor is still there with its words.
+  expect(screen.queryByRole("button", { name: en["queue.resume"] })).toBeNull();
+  expect(field).toHaveValue("Book a train");
+  expect(prompts()).toHaveLength(1);
+  await ctx.user.click(screen.getByRole("button", { name: en[how === "save" ? "queue.save" : "queue.cancel"] }));
+  await waitFor(() => expect(prompts()).toHaveLength(2));
+  expect(prompts()[1]!.text.endsWith(`<<<IMPORTED CHAT END>>>\n\n${words}`)).toBe(true);
 });
