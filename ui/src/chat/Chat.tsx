@@ -874,6 +874,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     const hidden = active instanceof HTMLElement && (root?.querySelector("[data-attached] ul")?.contains(active) || root?.parentElement?.querySelector("[data-refusals]")?.contains(active));
     if (hidden) box?.focus();
   }, [asked, composerId]);
+  // The ask whose command has been on the screen with Allow and Deny. Kept while the chat is hidden.
+  const read = useRef<{ ask: string; command: string } | null>(null);
   // The command must be seen, never the buttons alone: the log stays at its end, unless that would push the command out of
   // view; then the command is at the top, its answers below it. Only for a log that was following the reply, not while the person searches.
   useEffect(() => {
@@ -888,34 +890,75 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     if (!following) return;
     let frame = 0;
     let last: number | null = null;
-    // The card's height when Allow and Deny were last on screen: that card has been read as it stands.
-    let read: number | null = null;
+    // Where the card stood in the log when it was last placed.
+    let stood = 0;
+    // Scroll anchoring would move the log for words drawn above the card, which reads as a scroll by hand. WebKit has
+    // none; without it a scroll position that moved was moved by the person (or to the end).
+    view.style.overflowAnchor = "none";
+    const moved = () => last !== null && Math.abs(view.scrollTop - last) > 1;
+    const atEnd = () => view.scrollHeight - view.scrollTop - view.clientHeight <= 1;
+    const standing = () => card.getBoundingClientRect().top - view.getBoundingClientRect().top;
+    const commandBox = () => card.querySelector<HTMLElement>("[data-command-box]");
     // How far the answers reach below the log: 0 or less when they are on the screen.
     const below = () => {
       const answers = card.querySelector("[data-approval-answers]")?.getBoundingClientRect();
       return answers ? answers.bottom - view.getBoundingClientRect().bottom : null;
     };
     const place = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
+      // One a frame, and never put off: words still being drawn would otherwise keep it waiting.
+      frame ||= requestAnimationFrame(() => {
+        frame = 0;
         // Scrolled by hand since: it is left where it was put.
-        if (last !== null && Math.abs(view.scrollTop - last) > 1 && view.scrollHeight - view.scrollTop - view.clientHeight > 1) return;
+        if (moved() && !atEnd()) return;
         // Past the end is clamped to the end by the browser.
         revealApproval(view, card);
-        // Only the log got shorter (a waiting message being edited): the answers stay on the screen, and no more of the
-        // command than that needs goes off the top.
+        // A command already read keeps its answers on the screen when the log gets shorter, but two lines of it stay.
         const hidden = below();
-        if (hidden !== null && hidden > 1 && read === card.offsetHeight) view.scrollTop += hidden + 8;
-        if ((below() ?? 1) <= 1) read = card.offsetHeight;
+        const box = commandBox();
+        const top = view.getBoundingClientRect().top;
+        if (hidden !== null && hidden > 1 && read.current?.ask === asked && (!box || box.textContent === read.current.command)) {
+          const most = box ? box.getBoundingClientRect().bottom - top - 48 : Infinity;
+          view.scrollTop += Math.max(0, Math.min(hidden + 8, most));
+        }
+        // Read: the answers are on the screen, and the command with them unless this ask has none to show.
+        if ((below() ?? 1) <= 1 && !card.hasAttribute("data-command-hidden")) {
+          const shown = box?.getBoundingClientRect();
+          if (!shown || shown.bottom - view.getBoundingClientRect().top >= Math.min(48, shown.height) - 1) {
+            read.current = { ask: asked, command: box?.textContent ?? "" };
+          }
+        }
         last = view.scrollTop;
+        stood = standing();
       });
     };
+    // What is drawn above the card moves it without changing the size of the log or the card.
+    const drawn = () => {
+      if (last === null) return;
+      if (!moved()) { if (Math.abs(standing() - stood) > 1) place(); }
+      // Content got shorter and the browser cut the position back to the new end: nobody scrolled.
+      else if (view.scrollTop < last && atEnd()) last = view.scrollTop;
+    };
+    // Hide and Show are the person's own: the card is placed again, not left as if scrolled by hand. Something else they
+    // open in the log is theirs to read: the log is left where it is.
+    const toggled = (event: Event) => {
+      const toggle = (event.target as Element).closest("[aria-expanded]");
+      if (toggle) last = card.contains(toggle) ? null : -1;
+    };
+    view.addEventListener("click", toggled, true);
     place();
-    if (typeof ResizeObserver === "undefined") return () => cancelAnimationFrame(frame);
+    const words = new MutationObserver(drawn);
+    words.observe(view, { subtree: true, childList: true, characterData: true });
+    const stop = () => {
+      words.disconnect();
+      view.removeEventListener("click", toggled, true);
+      view.style.overflowAnchor = "";
+      cancelAnimationFrame(frame);
+    };
+    if (typeof ResizeObserver === "undefined") return stop;
     const watch = new ResizeObserver(place);
     watch.observe(view);
     watch.observe(card);
-    return () => { watch.disconnect(); cancelAnimationFrame(frame); };
+    return () => { watch.disconnect(); stop(); };
   }, [asked, visible]);
   const composerProps = {
     onPaste: attach.paste,

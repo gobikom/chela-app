@@ -409,8 +409,8 @@ async function waitingDuringReply(page: Page, lang: "en" | "th", rows: number) {
   const height = () => log.evaluate((el) => el.clientHeight);
   // Two frames: the resize is reported and the scroll it leads to is made.
   const settled = () => page.evaluate(() => new Promise<void>((done) => { requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => done()))); }));
-  const ask = async (action: string) => {
-    bridge.push({ type: "approval_asked", id: "g1", nonce: "n", tool: "bash", action, action_masked: false, reason: "r" });
+  const ask = async (action: string, id = "g1") => {
+    bridge.push({ type: "approval_asked", id, nonce: "n", tool: "bash", action, action_masked: false, reason: "r" });
     await expect(page.locator("[data-approval-card]")).toHaveAttribute("data-armed");
   };
   // Both answers wholly inside the chat, with nothing over them. Measured, never scrolled to.
@@ -432,6 +432,7 @@ async function waitingDuringReply(page: Page, lang: "en" | "th", rows: number) {
     const [part, view] = [box.getBoundingClientRect(), document.querySelector('[role="log"]')!.getBoundingClientRect()];
     return Math.round(Math.min(part.bottom, view.bottom) - Math.max(part.top, view.top));
   });
+  const toAnswers = () => page.locator("[data-approval-answers]").evaluate((el) => el.scrollIntoView({ block: "center" }));
   const edit = async () => {
     await queue.locator('[data-action="edit"]').first().press("Enter");
     await expect(queue.getByRole("textbox")).toBeFocused();
@@ -439,7 +440,7 @@ async function waitingDuringReply(page: Page, lang: "en" | "th", rows: number) {
   const grow = () => queue.getByRole("textbox").fill(Array.from({ length: 12 }, () => TEXTS[lang].join(" ")).join("\n"));
   const press = (name: "queue.save" | "queue.cancel") => queue.getByRole("button", { name: words[name], exact: true }).click();
   const shot = async (name: string) => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}-960x640-${lang}-${rows}.png` }); };
-  return { words, bridge, queue, log, at, height, settled, ask, answersSeen, clickable, commandSeen, edit, grow, press, shot };
+  return { words, bridge, queue, log, at, height, settled, ask, answersSeen, clickable, commandSeen, toAnswers, edit, grow, press, shot };
 }
 
 for (const lang of ["en", "th"] as const) {
@@ -529,4 +530,176 @@ for (const lang of ["en", "th"] as const) {
     await run.settled();
     await run.clickable();
   });
+}
+
+for (const lang of ["en", "th"] as const) {
+  // What has been on the screen with Allow and Deny stays read: the answers come back, whatever drew the chat again.
+  test(`answers of a read command stay in view after Settings and back, Hide and Show, and a re-wrap: ${lang}`, async ({ page }) => {
+    const run = await waitingDuringReply(page, lang, 6);
+    await run.ask(ASKS.long);
+    await run.clickable();
+    await run.edit();
+    await run.clickable();
+
+    await page.locator('[data-rail="settings"]').click();
+    await expect(run.queue).toBeHidden();
+    await page.locator('[data-rail="tasks"]').click();
+    await expect(run.queue.getByRole("textbox")).toBeVisible();
+    await run.settled();
+    await run.clickable();
+    expect(await run.commandSeen()).toBeGreaterThanOrEqual(48);
+
+    const card = page.locator("[data-approval-card]");
+    await card.getByRole("button", { name: run.words["approval.hide"] }).click();
+    await expect(card.locator("[data-command-box]")).toHaveCount(0);
+    await run.settled();
+    await run.clickable();
+    await card.getByRole("button", { name: run.words["approval.show"] }).click();
+    await run.settled();
+    await run.clickable();
+    expect(await run.commandSeen()).toBeGreaterThanOrEqual(48);
+
+    // Wider letters wrap the card anew.
+    const tall = () => card.evaluate((el) => el.clientHeight);
+    const before = await tall();
+    await page.addStyleTag({ content: "[data-approval-card] p { letter-spacing: 3px; }" });
+    await expect.poll(tall).not.toBe(before);
+    await run.settled();
+    await run.clickable();
+    expect(await run.commandSeen()).toBeGreaterThanOrEqual(48);
+  });
+
+  // Never read: the command is shown first, and the answers are a scroll away.
+  test(`a command read before Settings keeps its answers when the chat comes back shorter: ${lang}`, async ({ page }) => {
+    const run = await waitingDuringReply(page, lang, 1);
+    await run.ask(ASKS.long);
+    await run.clickable();
+    await page.locator('[data-rail="settings"]').click();
+    await expect(run.queue).toBeHidden();
+    // Shorter than the command and its answers together: only what was read before can ask for the extra scroll.
+    await page.addStyleTag({ content: '[role="log"] { max-height: 172px; }' });
+    await page.locator('[data-rail="tasks"]').click();
+    await run.settled();
+    await run.clickable();
+    expect(await run.commandSeen()).toBeGreaterThanOrEqual(48);
+  });
+
+  test(`a long command that arrives while a waiting message is edited is shown from its top: ${lang}`, async ({ page }) => {
+    const run = await waitingDuringReply(page, lang, 6);
+    run.bridge.push({ type: "text", text: TALL });
+    await expect(run.log).toContainText("line 40");
+    await run.edit();
+    await run.ask(ASKS.long);
+    await run.settled();
+    const top = () => page.locator("[data-approval-card] [data-command-box]").evaluate((box) =>
+      Math.round(box.getBoundingClientRect().top - document.querySelector('[role="log"]')!.getBoundingClientRect().top));
+    expect(await top()).toBeGreaterThanOrEqual(0);
+    expect(await top()).toBeLessThanOrEqual(9);
+    expect(await run.answersSeen()).toBe(false);
+    await run.toAnswers();
+    await run.clickable();
+  });
+
+  test(`a second question during an edit is unread: its command comes first: ${lang}`, async ({ page }) => {
+    const run = await waitingDuringReply(page, lang, 6);
+    await run.ask(ASKS.long);
+    await run.clickable();
+    await run.edit();
+    await run.clickable();
+    run.bridge.push({ type: "approval_resolved", id: "g1", decision: "reject", error: null });
+    await expect(page.locator("[data-approval-card]")).toHaveCount(0);
+    await run.ask(ASKS.long, "g2");
+    await run.settled();
+    const box = (await page.locator("[data-approval-card] [data-command-box]").boundingBox())!;
+    expect(box.y).toBeGreaterThanOrEqual((await run.log.boundingBox())!.y);
+    expect(await run.answersSeen()).toBe(false);
+  });
+
+  // Both do not fit: the command wins, and the buttons are reached by scrolling. No window the app allows gets that
+  // small here, so the chat is made short by hand.
+  test(`the extra scroll for the answers never takes the command off the screen: ${lang}`, async ({ page }) => {
+    const run = await waitingDuringReply(page, lang, 1);
+    await run.ask(ASKS.long);
+    await run.clickable();
+    await page.addStyleTag({ content: '[role="log"] { max-height: 112px; }' });
+    await expect.poll(run.height).toBe(112);
+    await run.settled();
+    expect(await run.commandSeen()).toBeGreaterThanOrEqual(47);
+    await run.toAnswers();
+    await run.clickable();
+  });
+}
+
+// Words drawn above the card move it, or (scroll anchoring) move the log under it. Neither is the person scrolling.
+const MORE = "\n\nOne more paragraph before I run it.\n\nAnd another one.\n\nAnd a third.";
+// The browser snaps the scroll position to whole pixels. Answers placed flush with the bottom of the log must not be left a
+// fraction under it, whatever fraction of a pixel the fonts and the window give the log.
+for (const lang of ["en", "th"] as const) {
+  test(`answers set flush with the bottom of the log are wholly on the screen: ${lang}`, async ({ page }) => {
+    const run = await waitingDuringReply(page, lang, 1);
+    await run.ask(ASKS.long);
+    await run.clickable();
+    // From the top of the command to the bottom of the answers: a log a few pixels taller sets the answers flush.
+    const span = await page.locator("[data-approval-card]").evaluate((card) =>
+      card.querySelector("[data-approval-answers]")!.getBoundingClientRect().bottom - card.querySelector("[data-command-box]")!.getBoundingClientRect().top);
+    for (const part of [0.1, 0.3, 0.5, 0.7, 0.9]) {
+      const most = Math.floor(span) + 2 + part;
+      await run.log.evaluate((el, px) => { el.style.flex = "none"; el.style.height = `${px}px`; }, most);
+      await run.settled();
+      expect(await run.answersSeen(), `log ${most}px`).toBe(true);
+    }
+  });
+}
+
+for (const lang of ["en", "th"] as const) for (const anchor of ["auto", "none"] as const) {
+  for (const late of ["after the question", "with the question", "during the edit"] as const) {
+    test(`answers stay in view when words arrive ${late}: ${lang}, overflow-anchor ${anchor}`, async ({ page }) => {
+      const run = await waitingDuringReply(page, lang, 6);
+      // "none" is how WebKit draws it, whatever the app asks for.
+      if (anchor === "none") await page.addStyleTag({ content: '[role="log"] { overflow-anchor: none !important; }' });
+      run.bridge.push({ type: "text", text: TALL });
+      await expect(run.log).toContainText("line 40");
+      const more = async () => {
+        run.bridge.push({ type: "text", text: late === "with the question" ? MORE.repeat(6) : MORE });
+        await expect(run.log).toContainText("And a third.");
+      };
+      if (late === "with the question") await more();
+      await run.ask(ASKS.long);
+      if (late === "after the question") await more();
+      await run.clickable();
+      await run.edit();
+      if (late === "during the edit") await more();
+      await run.settled();
+      await run.clickable();
+    });
+  }
+
+  // By hand stays by hand: keys and the scrollbar move the log, and neither an edit nor late words bring it back.
+  for (const hand of ["keys", "scrollbar"] as const) {
+    test(`a log scrolled by ${hand} past a pending question is left there: ${lang}, overflow-anchor ${anchor}`, async ({ page }) => {
+      const run = await waitingDuringReply(page, lang, 1);
+      run.bridge.push({ type: "text", text: TALL });
+      await expect(run.log).toContainText("line 40");
+      await run.ask(ASKS.long);
+      await run.clickable();
+      if (anchor === "none") await page.addStyleTag({ content: '[role="log"] { overflow-anchor: none !important; }' });
+      const placed = await run.at();
+      // A key scrolls smoothly: its end is an event.
+      await run.log.evaluate((el) => { el.addEventListener("scrollend", () => { el.dataset.rested = ""; }, { once: true }); });
+      if (hand === "keys") {
+        await run.log.focus();
+        await page.keyboard.press("PageUp");
+      } else await run.log.evaluate((el) => { el.scrollTop -= 200; }); // what a dragged thumb does: a scroll, and no other input
+      await expect(run.log).toHaveAttribute("data-rested", "");
+      expect(await run.at()).toBeLessThan(placed);
+      await run.settled();
+      const left = await run.at();
+      await run.edit();
+      await run.settled();
+      run.bridge.push({ type: "text", text: MORE });
+      await expect(run.log).toContainText("And a third.");
+      await run.settled();
+      expect(await run.at()).toBe(left);
+    });
+  }
 }

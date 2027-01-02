@@ -10,6 +10,7 @@ import { FixtureSocket } from "../test/fixture-socket";
 import { plusButton } from "../test/header";
 
 const first = "0000000000000001";
+const WHERE = { type: "safety", changeable: true, level: { sandbox: "read-only", ask: false }, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: null, heard: null };
 beforeEach(async () => { vi.useFakeTimers({ shouldAdvanceTime: true }); await i18n.changeLanguage("en"); });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
@@ -151,4 +152,49 @@ it.each(["chela stops", "the connection ends for good", "the task fails"] as con
   expect(field).toHaveValue("second, changed");
   expect(cardText()).toBeUndefined();
   expect(ctx.prompts()).toHaveLength(1);
+});
+
+/** The held first message, written, receipted and then refused as over its limit: back in the line, never taken by chela. */
+async function givenBack() {
+  const ctx = await held();
+  await ctx.user.click(within(ctx.queue).getByRole("button", { name: en["queue.resume"] }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  const { id } = JSON.parse(ctx.prompts()[0]!) as { id: number };
+  // The receipt and the refusal arrive before the page draws again, so the held copy is not let go in between.
+  act(() => {
+    ctx.socket.frame({ type: "managed_prompt_queued", id });
+    ctx.socket.frame({ type: "managed_prompt_state", id, state: "over_limit" });
+  });
+  return { ...ctx, queue: await screen.findByRole("region", { name: /^Paused \(1\)/ }) };
+}
+const card = () => document.querySelector("[data-not-sent]");
+
+it.each(["the task fails", "the task leaves the list"] as const)("calls a given-back first message not sent when %s", async (route) => {
+  const ctx = await givenBack();
+  await routes[route](ctx);
+  if (route === "the task leaves the list") await onHome(ctx);
+  expect(card()).toHaveTextContent(en["notsent.title"]);
+  expect(card()).not.toHaveTextContent(en["notsent.maybe_title"]);
+  expect(cardText()).toBe("Book the hotel");
+});
+
+it.each(["typed", "saved"] as const)("shows the words last %s of a given-back first message as not sent", async (how) => {
+  const ctx = await givenBack();
+  await type(ctx, "Book a train");
+  if (how === "saved") await ctx.user.click(within(ctx.queue).getByRole("button", { name: en["queue.save"] }));
+  await routes["the task fails"](ctx);
+  expect(card()).toHaveTextContent(en["notsent.title"]);
+  expect(cardText()).toBe("Book a train");
+});
+
+it("says chela may not have received it once a given-back message is sent again", async () => {
+  const ctx = await givenBack();
+  await type(ctx, "Book a train");
+  await ctx.user.click(within(ctx.queue).getByRole("button", { name: en["queue.save"] }));
+  // chela says where it stands: the message goes again by itself.
+  await act(async () => { ctx.socket.frame(WHERE); await vi.advanceTimersByTimeAsync(0); });
+  expect(ctx.prompts()).toHaveLength(2);
+  await routes["the task fails"](ctx);
+  expect(card()).toHaveTextContent(en["notsent.maybe_title"]);
+  expect(cardText()).toBe("Book a train");
 });

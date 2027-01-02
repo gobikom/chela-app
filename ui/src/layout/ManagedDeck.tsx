@@ -447,13 +447,18 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   });
   // A held first message may be under edit in its task's queue. Kept past the row: the task can be gone before the card is made.
   const queues = useRef(new Map<string, Queue>());
-  // The one way a held copy fails: a copy never written takes the words as last typed with it.
+  // The one way a held copy fails: a copy never written takes the words as last typed with it. One given back and still
+  // in the line was never taken by chela, so it counts as never written.
   const failHeld = (task: string) => {
-    const edited = queues.current.get(task)?.unsavedFirst();
-    patchHeld(task, (now) => (now.failed ? now : {
-      ...now, failed: true,
-      ...(edited && !now.sent && { text: promptWithFiles(edited.text, edited.files), shown: edited.first?.display }),
-    }));
+    const queue = queues.current.get(task);
+    const edited = queue?.unsavedFirst();
+    const line = queue?.store.getState();
+    const back = line?.items.some((item) => item.kind === "message" && !!item.first && item.bounced === true && !item.uncertainSteer && line.steer?.rowId !== item.id) === true;
+    patchHeld(task, (now) => {
+      if (now.failed) return now;
+      const sent = now.sent === true && !back;
+      return { ...now, failed: true, sent, ...(edited && !sent && { text: promptWithFiles(edited.text, edited.files), shown: edited.first?.display }) };
+    });
   };
   // Taking away the card of a first message frees its stored files only where it was never written. A copy not failed
   // is the queue's: removing its row frees them there.

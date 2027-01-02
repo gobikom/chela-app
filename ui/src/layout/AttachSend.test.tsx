@@ -569,7 +569,7 @@ describe("the app", () => {
     await sendFromHome(user, "one");
     const socket = run.started(true);
     const request = run.creates()[0]!.request;
-const queue = await screen.findByRole("region", { name: /^Paused \(1\)/ });
+    const queue = await screen.findByRole("region", { name: /^Paused \(1\)/ });
     await user.click(within(queue).getByRole("button", { name: "Edit waiting message 1" }));
     const field = within(queue).getByRole("textbox", { name: "Waiting message 1" });
     await user.clear(field);
@@ -582,6 +582,35 @@ const queue = await screen.findByRole("region", { name: /^Paused \(1\)/ });
     expect(prompts(socket)).toHaveLength(0);
     await user.click(within(card).getByRole("button", { name: en["notsent.dismiss_label"] }));
     expect(releases()).toEqual([{ scope: `task:${ids[0]}`, request: { op: "remove", id: picture.id } }]);
+  });
+
+  it.each([false, true])("frees the files of a given-back message only if it was not written again (%s)", async (again) => {
+    const run = app();
+    const user = userEvent.setup();
+    await user.click(plusButton());
+    answer = async () => foundPicture();
+    await user.click(add());
+    await sendFromHome(user, "one");
+    const socket = run.started(true);
+    const request = run.creates()[0]!.request;
+    await user.click(await screen.findByRole("button", { name: en["queue.resume"] }));
+    await waitFor(() => expect(prompts(socket)).toHaveLength(1));
+    // The receipt and the refusal arrive before the page draws again, so the held copy is not let go in between.
+    act(() => {
+      socket.frame({ type: "managed_prompt_queued", id: prompts(socket)[0]!.id });
+      socket.frame({ type: "managed_prompt_state", id: prompts(socket)[0]!.id, state: "over_limit" });
+    });
+    // chela says where it stands: the message goes again by itself.
+    if (again) {
+      act(() => socket.frame({ type: "safety", changeable: true, level: { sandbox: "read-only", ask: false }, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: null, heard: null }));
+      await waitFor(() => expect(prompts(socket)).toHaveLength(2));
+    }
+    run.snapshot([{ task: ids[0], request, phase: "failed" }]);
+    const card = await waitFor(() => { const el = document.querySelector<HTMLElement>("[data-not-sent]"); expect(el).not.toBeNull(); return el!; });
+    expect(card).toHaveTextContent(en[again ? "notsent.maybe_title" : "notsent.title"]);
+    expect(releases()).toEqual([]);
+    await user.click(within(card).getByRole("button", { name: en["notsent.dismiss_label"] }));
+    expect(releases()).toEqual(again ? [] : [{ scope: `task:${ids[0]}`, request: { op: "remove", id: picture.id } }]);
   });
 
   it.each(["home", "task"] as const)("frees nothing when \"Put in message box\" on the %s card cannot happen", async (where) => {
