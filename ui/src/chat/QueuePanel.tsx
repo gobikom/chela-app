@@ -271,7 +271,7 @@ export function QueuePanel({ composer, fits, compact = false, steerId, canSteer,
                     <li key={item.id} data-row={item.id} className="flex items-start gap-2 px-3 py-1">
                       <span aria-hidden="true" className="w-4 shrink-0 py-1.5 text-xs text-muted">{at}</span>
                       {!pending && editing === item.id
-                        ? <Editor item={item} number={at} hintId={`${composer}-queue-editing`} onSave={(text) => finish(item.id, text)} onCancel={() => finish(item.id)} />
+                        ? <Editor item={item} number={at} hintId={`${composer}-queue-editing`} onType={(text) => queue.typed(item, text)} onSave={(text) => finish(item.id, text)} onCancel={() => finish(item.id)} />
                         : (
                           <>
                             <div className="min-w-0 flex-1 py-1.5">
@@ -335,7 +335,7 @@ function ClearAllDialog({ count, opener, onKeep, onClear }: { count: number; ope
 }
 
 /** One waiting message being changed. Enter saves and Shift+Enter is a new line, as in the message box; Esc keeps the old words. */
-function Editor({ item, number, hintId, onSave, onCancel }: { item: MessageItem; number: number; hintId: string; onSave: (text: string) => void; onCancel: () => void }) {
+function Editor({ item, number, hintId, onType, onSave, onCancel }: { item: MessageItem; number: number; hintId: string; onType: (text: string) => void; onSave: (text: string) => void; onCancel: () => void }) {
   const { t } = useTranslation();
   const [text, setText] = useState(() => shownText(item));
   const actions = useRef<HTMLDivElement>(null);
@@ -356,7 +356,7 @@ function Editor({ item, number, hintId, onSave, onCancel }: { item: MessageItem;
   };
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-1.5 py-1">
-      <FieldArea ref={field} size="sm" rows={2} value={text} aria-label={t("queue.edit_label", { number })} onChange={(event) => setText(event.target.value)} onKeyDown={keys} />
+      <FieldArea ref={field} size="sm" rows={2} value={text} aria-label={t("queue.edit_label", { number })} onChange={(event) => { setText(event.target.value); onType(event.target.value); }} onKeyDown={keys} />
       <div ref={actions} className="flex scroll-my-1 flex-wrap items-center gap-2">
         <Button size="sm" disabled={!fine} onClick={() => onSave(text.trim())}>{t("queue.save")}</Button>
         <Button variant="secondary" size="sm" onClick={onCancel}>{t("queue.cancel")}</Button>

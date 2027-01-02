@@ -560,6 +560,30 @@ describe("the app", () => {
     expect(releases()).toEqual(written ? [] : [{ scope: `task:${ids[0]}`, request: { op: "remove", id: picture.id } }]);
   });
 
+  it("keeps the files of a message failed while it is edited, with the typed words, and frees them once", async () => {
+    const run = app();
+    const user = userEvent.setup();
+    await user.click(plusButton());
+    answer = async () => foundPicture();
+    await user.click(add());
+    await sendFromHome(user, "one");
+    const socket = run.started(true);
+    const request = run.creates()[0]!.request;
+const queue = await screen.findByRole("region", { name: /^Paused \(1\)/ });
+    await user.click(within(queue).getByRole("button", { name: "Edit waiting message 1" }));
+    const field = within(queue).getByRole("textbox", { name: "Waiting message 1" });
+    await user.clear(field);
+    await user.type(field, "two");
+    run.snapshot([{ task: ids[0], request, phase: "failed" }]);
+    const card = await waitFor(() => { const el = document.querySelector<HTMLElement>("[data-not-sent]"); expect(el).not.toBeNull(); return el!; });
+    expect(card.querySelector("[data-held-text]")).toHaveTextContent(/^two$/);
+    expect(card).toHaveTextContent(picture.name);
+    expect(releases()).toEqual([]);
+    expect(prompts(socket)).toHaveLength(0);
+    await user.click(within(card).getByRole("button", { name: en["notsent.dismiss_label"] }));
+    expect(releases()).toEqual([{ scope: `task:${ids[0]}`, request: { op: "remove", id: picture.id } }]);
+  });
+
   it.each(["home", "task"] as const)("frees nothing when \"Put in message box\" on the %s card cannot happen", async (where) => {
     const { user } = await failedFirst(where, false);
     if (where === "task") await user.click(plusButton());

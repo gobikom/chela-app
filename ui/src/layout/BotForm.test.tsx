@@ -103,7 +103,7 @@ it("F1: Create saves the bot, then after the snapshot lists it starts the setup 
 });
 
 // #601: once the held setup prompt is edited, the bubble and the card show what is sent.
-it.each(["sent", "not sent"] as const)("an edited setup message that is %s shows the words that go out", async (how) => {
+it.each(["sent", "not sent", "not sent while still edited"] as const)("an edited setup message that is %s shows the words that go out", async (how) => {
   const user = userEvent.setup();
   const { snapshot, task, sent, accept } = managedBots({ bots: [] });
   await fillNew(user);
@@ -126,7 +126,7 @@ it.each(["sent", "not sent"] as const)("an edited setup message that is %s shows
   const field = within(queue).getByRole("textbox", { name: "Waiting message 1" });
   await user.clear(field);
   await user.type(field, "Just say hello");
-  await user.click(within(queue).getByRole("button", { name: en["queue.save"] }));
+  if (how !== "not sent while still edited") await user.click(within(queue).getByRole("button", { name: en["queue.save"] }));
   if (how === "sent") {
     await user.click(within(queue).getByRole("button", { name: en["queue.resume"] }));
     const prompts = () => socket.sent.filter((line) => line.includes("managed_prompt"));

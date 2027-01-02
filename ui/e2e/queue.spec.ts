@@ -380,3 +380,153 @@ test("editing a waiting message with ten files shows Save and Cancel on a 960x64
   await expect(composer).toBeInViewport({ ratio: 1 });
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/editing-files-960x640.png` });
 });
+
+// An open editor makes the chat shorter: a question that was on the screen keeps its answers there.
+const ASKS = { long: `bash: {"command":"${"mkdir -p 2026-01/photos && ".repeat(30)}"}`, short: 'bash: {"command":"ls"}' };
+const TALL = Array.from({ length: 40 }, (_, i) => `- line ${i + 1}`).join("\n");
+
+async function waitingDuringReply(page: Page, lang: "en" | "th", rows: number) {
+  const words = lang === "th" ? th : en;
+  await page.setViewportSize({ width: 960, height: 640 });
+  await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+  const bridge = await installFakeBridge(page, { ask: { available: true, language: lang, openTask: true } });
+  await page.goto(MANAGED_ROUTE);
+  const composer = page.getByRole("textbox", { name: words["chat.input_label"] });
+  const queue = page.locator("[data-queue]");
+  await expect(page.locator("[data-folder-bar]")).toContainText(words["safety.short.workspace-write"]);
+  bridge.push({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: null, heard: null });
+  bridge.holdTurn = true;
+  await composer.fill("go");
+  await composer.press("Enter");
+  await expect(page.getByRole("button", { name: words["chat.interrupt"] })).toBeVisible();
+  for (let i = 0; i < rows; i++) {
+    await composer.fill(`${TEXTS[lang][i % 4]} ${i + 1}`);
+    await composer.press("Enter");
+    await expect(composer).toHaveValue("");
+  }
+  const log = page.getByRole("log");
+  const at = () => log.evaluate((el) => Math.round(el.scrollTop));
+  const height = () => log.evaluate((el) => el.clientHeight);
+  // Two frames: the resize is reported and the scroll it leads to is made.
+  const settled = () => page.evaluate(() => new Promise<void>((done) => { requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => done()))); }));
+  const ask = async (action: string) => {
+    bridge.push({ type: "approval_asked", id: "g1", nonce: "n", tool: "bash", action, action_masked: false, reason: "r" });
+    await expect(page.locator("[data-approval-card]")).toHaveAttribute("data-armed");
+  };
+  // Both answers wholly inside the chat, with nothing over them. Measured, never scrolled to.
+  const answersSeen = () => page.locator("[data-approval-answers] button").evaluateAll((buttons) => {
+    const view = document.querySelector('[role="log"]')!.getBoundingClientRect();
+    return buttons.length >= 2 && buttons.every((button) => {
+      const box = button.getBoundingClientRect();
+      return box.top >= view.top && box.bottom <= view.bottom && button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+    });
+  });
+  const clickable = async () => {
+    await expect.poll(answersSeen).toBe(true);
+    const before = await at();
+    for (const button of await page.locator("[data-approval-answers] button").all()) await button.click({ trial: true });
+    expect(await at()).toBe(before);
+  };
+  // The answers never stand alone: a good part of the command is on the screen with them.
+  const commandSeen = () => page.locator("[data-approval-card] [data-command-box]").evaluate((box) => {
+    const [part, view] = [box.getBoundingClientRect(), document.querySelector('[role="log"]')!.getBoundingClientRect()];
+    return Math.round(Math.min(part.bottom, view.bottom) - Math.max(part.top, view.top));
+  });
+  const edit = async () => {
+    await queue.locator('[data-action="edit"]').first().press("Enter");
+    await expect(queue.getByRole("textbox")).toBeFocused();
+  };
+  const grow = () => queue.getByRole("textbox").fill(Array.from({ length: 12 }, () => TEXTS[lang].join(" ")).join("\n"));
+  const press = (name: "queue.save" | "queue.cancel") => queue.getByRole("button", { name: words[name], exact: true }).click();
+  const shot = async (name: string) => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}-960x640-${lang}-${rows}.png` }); };
+  return { words, bridge, queue, log, at, height, settled, ask, answersSeen, clickable, commandSeen, edit, grow, press, shot };
+}
+
+for (const lang of ["en", "th"] as const) {
+  for (const rows of [1, 6]) for (const state of ["running", "paused"] as const) {
+    test(`Allow and Deny stay in view while a waiting message is edited on a 960x640 window: ${lang} ${rows} ${state}`, async ({ page }) => {
+      const run = await waitingDuringReply(page, lang, rows);
+      if (state === "paused") {
+        await page.getByRole("button", { name: run.words["chat.interrupt"] }).click();
+        run.bridge.push({ type: "turn_ended", stop_reason: "interrupted" });
+        await expect(run.queue).toHaveAttribute("data-queue", "paused");
+        run.bridge.push({ type: "turn_started" });
+      }
+      await run.ask(ASKS.long);
+      await run.clickable();
+      const closed = await run.height();
+      await run.shot(`ask-${state}-before`);
+
+      await run.edit();
+      await expect.poll(run.height).toBeLessThan(closed);
+      await run.clickable();
+      const command = await run.commandSeen();
+      console.log("command px", lang, rows, state, command, "log", await run.height());
+      expect(command).toBeGreaterThanOrEqual(32);
+      await run.shot(`ask-${state}-editing`);
+      const stayed = await run.at();
+      const field = run.queue.getByRole("textbox");
+      await field.press("End");
+      await field.pressSequentially(" and more");
+      await run.settled();
+      expect(await run.at()).toBe(stayed);
+      await expect(field).toBeFocused();
+      await run.grow();
+      await run.settled();
+      await run.clickable();
+      await expect(field).toBeFocused();
+
+      for (const end of ["queue.cancel", "queue.save"] as const) {
+        if (end === "queue.save") {
+          await run.edit();
+          await expect.poll(run.height).toBeLessThan(closed);
+          await run.clickable();
+        }
+        await run.press(end);
+        await expect(field).toHaveCount(0);
+        await run.settled();
+        await run.clickable();
+      }
+    });
+  }
+
+  test(`a chat scrolled up to be read is not moved by the editor: ${lang}`, async ({ page }) => {
+    const run = await waitingDuringReply(page, lang, 1);
+    run.bridge.push({ type: "text", text: TALL });
+    await expect(run.log).toContainText("line 40");
+    await run.ask(ASKS.long);
+    await run.clickable();
+    await run.log.hover();
+    await page.mouse.wheel(0, -20_000);
+    await expect.poll(run.at).toBe(0);
+    const closed = await run.height();
+    await run.edit();
+    await expect.poll(run.height).toBeLessThan(closed);
+    await run.settled();
+    expect(await run.at()).toBe(0);
+    await run.grow();
+    await run.settled();
+    expect(await run.at()).toBe(0);
+    await run.press("queue.cancel");
+    await expect.poll(run.height).toBe(closed);
+    await run.settled();
+    expect(await run.at()).toBe(0);
+  });
+
+  for (const rows of [1, 6]) test(`a question that arrives while a waiting message is edited shows its answers: ${lang} ${rows}`, async ({ page }) => {
+    const run = await waitingDuringReply(page, lang, rows);
+    run.bridge.push({ type: "text", text: TALL });
+    await expect(run.log).toContainText("line 40");
+    await run.edit();
+    await run.ask(ASKS.short);
+    await expect(run.queue.getByRole("textbox")).toBeFocused();
+    await run.clickable();
+    await run.grow();
+    await run.settled();
+    await run.clickable();
+    await run.shot("arrives-editing");
+    await run.press("queue.save");
+    await run.settled();
+    await run.clickable();
+  });
+}

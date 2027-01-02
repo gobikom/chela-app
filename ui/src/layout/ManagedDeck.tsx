@@ -11,7 +11,7 @@ import { createClosedTasks, NEVER_SENT, useClosedTasks, type ClosedTask } from "
 import { OwnerContext, TaskOwner } from "../bridge/owner";
 import { activeCompact, activeGoal, createTaskStore, markLastAssistant, savedMessages, type PromptDisplay, type TaskStore } from "../bridge/store";
 import type { SafetyLevel } from "../protocol";
-import { messagesHeld, messagesWaiting, queuedAsMessages, queueOf } from "../bridge/queue";
+import { messagesHeld, messagesWaiting, queuedAsMessages, queueOf, type Queue } from "../bridge/queue";
 import { newHistoryId } from "../bridge/chat-history";
 import { newBotId } from "../bots/bot-id";
 import { buildBotSetupPrompt, type BotAnswers } from "../bots/setup-prompt";
@@ -445,6 +445,16 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     const rest = Object.fromEntries(Object.entries(all).filter(([id]) => id !== task));
     return next === null ? rest : { ...rest, [task]: next };
   });
+  // A held first message may be under edit in its task's queue. Kept past the row: the task can be gone before the card is made.
+  const queues = useRef(new Map<string, Queue>());
+  // The one way a held copy fails: a copy never written takes the words as last typed with it.
+  const failHeld = (task: string) => {
+    const edited = queues.current.get(task)?.unsavedFirst();
+    patchHeld(task, (now) => (now.failed ? now : {
+      ...now, failed: true,
+      ...(edited && !now.sent && { text: promptWithFiles(edited.text, edited.files), shown: edited.first?.display }),
+    }));
+  };
   // Taking away the card of a first message frees its stored files only where it was never written. A copy not failed
   // is the queue's: removing its row frees them there.
   const dropHeld = (task: string) => {
@@ -553,6 +563,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   }, [labelHistoryTask]);
   const onStore = useCallback((id: TaskId, store: TaskStore) => {
     stores.current.set(id, store);
+    queues.current.set(id, queueOf(store));
     // The id arrives with the task's first `task_info`; the label goes out then, and again when the name changes (the effect below).
     let announced = false;
     store.subscribe(() => {
@@ -1394,8 +1405,9 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       const row = tasks.find((task) => task.task === id);
       // Never written: any phase that cannot take a prompt now ends it. Written: only a definite end (no receipt can follow).
       const over = !row || (copy.sent ? DEFINITE_FAILURE.includes(row.phase) : row.phase !== "starting" && row.phase !== "ready");
-      if (over) patchHeld(id, (now) => ({ ...now, failed: true }));
+      if (over) failHeld(id);
     }
+    for (const id of queues.current.keys()) if (!tasks.some((task) => task.task === id)) queues.current.delete(id);
   }, [tasks, held]); // eslint-disable-line react-hooks/exhaustive-deps
   // Cards of tasks that are gone live on Home; a listed task shows its own in its view.
   const homeNotices = Object.entries(held)
@@ -1647,7 +1659,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
           firstPromptWritten={held[task.task]?.sent === true}
           boxEmpty={homeBoxEmpty}
           onPutFirstPrompt={() => putNoticeInBox(task.task)}
-          onFirstPromptFailed={() => patchHeld(task.task, (now) => (now.failed ? now : { ...now, failed: true }))}
+          onFirstPromptFailed={() => failHeld(task.task)}
           onFirstPromptEdited={(text, shown) => patchHeld(task.task, (now) => ({ ...now, text, shown }))}
           firstPromptMessage={held[task.task]?.message ?? null}
           onFirstPromptSent={(message) => patchHeld(task.task, (now) => (now.sent && now.message === message ? now : { ...now, sent: true, message }))}

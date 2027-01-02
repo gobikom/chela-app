@@ -888,6 +888,13 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     if (!following) return;
     let frame = 0;
     let last: number | null = null;
+    // The card's height when Allow and Deny were last on screen: that card has been read as it stands.
+    let read: number | null = null;
+    // How far the answers reach below the log: 0 or less when they are on the screen.
+    const below = () => {
+      const answers = card.querySelector("[data-approval-answers]")?.getBoundingClientRect();
+      return answers ? answers.bottom - view.getBoundingClientRect().bottom : null;
+    };
     const place = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
@@ -895,6 +902,11 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         if (last !== null && Math.abs(view.scrollTop - last) > 1 && view.scrollHeight - view.scrollTop - view.clientHeight > 1) return;
         // Past the end is clamped to the end by the browser.
         revealApproval(view, card);
+        // Only the log got shorter (a waiting message being edited): the answers stay on the screen, and no more of the
+        // command than that needs goes off the top.
+        const hidden = below();
+        if (hidden !== null && hidden > 1 && read === card.offsetHeight) view.scrollTop += hidden + 8;
+        if ((below() ?? 1) <= 1) read = card.offsetHeight;
         last = view.scrollTop;
       });
     };
